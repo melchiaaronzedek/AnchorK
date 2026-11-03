@@ -1,0 +1,13 @@
+# Tested environment (Python 3.11, CUDA 12.4, NVIDIA H200, driver 550+)
+numpy==1.26.4
+torch==2.6.0            # CUDA 12.4 build: pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124
+triton==3.2.0           # installed with torch 2.6.0
+faiss-gpu==1.8.0        # e.g. conda install -c pytorch -c nvidia faiss-gpu=1.8.0 (the reference whose bytes are reproduced)
+# experiments only
+scipy
+matplotlib
+pyarrow                 # DataComp metadata
+pynvml                  # energy sampling (scaling)
+# optional baselines / data preparation (separate environments are fine)
+# cuvs-cu12==26.10, cupy-cuda12x, rmm-cu12      (cuVS baseline)
+# transformers, pillow                          (Food-101 embeddings)
