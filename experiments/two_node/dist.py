@@ -29,17 +29,27 @@ Roles (one per run; run_two_node.sh runs them one after another in the same allo
              GPU builds the lists of its tiles for those rows: IP: TDTR (anchork/tdtr.py with its pair pass
              intercepted: certified per-tile cut, exact FMA re-score, FAISS's own tile list for flagged (row, tile)
              pairs); a row TDTR does not answer, or one in an unverified partial query tile, gets FAISS's tile lists
-             (bfKnn per tile, exact query-tile shape); L2: FAISS's tile lists. The local K-th key is <= the global
-             one, so the flags are a superset of single-GPU TDTR's flags (docs/TDTR_PROOF.md, Lemma 5). Lists go
-             row-partitioned to their owners (all_to_all), the owner runs FAISS's pair pass, rank 0 gathers. Tie
-             rows are processed in chunks sized from the free memory.
+             (bfKnn per tile, exact query-tile shape); L2: FAISS's tile lists, or with --l2_emu TieEmu-L2's tile
+             lists where the engine verified the emulator for this k (1: and chose it; 2: also where it timed FAISS
+             faster on a small sample). The local K-th key is <= the global one, so the flags are a superset of
+             single-GPU TDTR's flags (docs/TDTR_PROOF.md, Lemma 5). Lists go row-partitioned to their owners
+             (all_to_all), the owner runs FAISS's pair pass, rank 0 gathers. Tie rows are processed in chunks sized
+             from the free memory, or of --tie_chunk rows.
+          With --tie_skip F, a call whose k saw at least F nq tied rows in an earlier call skips steps 1-2 and rebuilds
+          the lists of every row in step 3 (that first-pass work would be thrown away).
+  anchorkc canonical (score, identifier) order (canon_patch.py) on any tile-aligned partition: every GPU searches its
+          rows, rank 0 gathers the K-lists and sorts by (score, identifier). No per-tile lists, no pair pass. Its keys
+          are compared with faissb's (keys_equal_*_rows); identifiers may differ on ties, so vs_faissb is not its check.
   single  unmodified single-GPU FAISS over all N rows (smoke tests only; W = 1).
+--tile_split W0,...,W_{N-1} (roles faissb, anchorkb, anchorkc): contiguous tile ranges in these proportions instead of
+equal ones. The bytes stay single-GPU FAISS's; compare with an equal-share run's bytes through --oldb.
 Byte identity (D bits, I, order) is checked on every timed call against the named references (--refdir, --bdir,
 --ref_b, --ref_single, --oldref, --oldb: stored bytes of earlier runs). Timing: warm calls (ref / faissb / single 1,
 anchork / anchorkb 8), --reps timed calls, median and bootstrap 95% interval. Writes $ANCHORK_RESULTS/two_node/
 <name>.json (rank 0).
 """
 import argparse
+import ctypes
 import json
 import os
 import socket
@@ -53,6 +63,13 @@ from datetime import timedelta
 RANK = int(os.environ.get("RANK", 0))
 W = int(os.environ.get("WORLD_SIZE", 1))
 LOCAL = int(os.environ.get("LOCAL_RANK", 0))
+# BF_ROTATE_GPUS=1: this process's GPU listed first (CUDA_VISIBLE_DEVICES must list the node's GPUs, the same list in
+# every process of the node). Every process on a node otherwise leaves about 0.5 GiB on the node's first listed GPU, and
+# near the memory limit that shard runs short and falls back to its slow path.
+if os.environ.get("BF_ROTATE_GPUS") == "1":
+    _v = os.environ["CUDA_VISIBLE_DEVICES"].split(",")
+    os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(_v[LOCAL:] + _v[:LOCAL])
+    LOCAL = 0
 # one Triton cache per process: processes of one node compiling the same kernel into one cache can race
 os.environ.setdefault("TRITON_CACHE_DIR", os.path.join(tempfile.gettempdir(), f"anchork_triton_rank{RANK}"))
 import numpy as np  # noqa: E402
@@ -126,7 +143,7 @@ def mem(dev):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--role", choices=["ref", "reft", "anchork", "faissb", "anchorkb", "single"], required=True)
+    ap.add_argument("--role", choices=["ref", "reft", "anchork", "faissb", "anchorkb", "anchorkc", "single"], required=True)
     ap.add_argument("--ds", choices=list(DS), required=True)
     ap.add_argument("--n", type=int, required=True)
     ap.add_argument("--nq", type=int, default=10000)
@@ -146,6 +163,12 @@ def main():
                                                "anchorkb compares with them and writes anchorkb_k{k}.npz")
     ap.add_argument("--qchunk", type=int, default=0, help="faissb: query rows per chunk (multiple of 512; 0 = auto)")
     ap.add_argument("--tie_budget", type=float, default=0.30, help="anchorkb: fraction of free memory for tie lists")
+    ap.add_argument("--l2_emu", type=int, default=0, help="anchorkb, L2: tied rows' per-tile lists from the engine's "
+                    "TieEmu-L2 where it chose and verified the emulator for this k; otherwise FAISS lists")
+    ap.add_argument("--tie_chunk", type=int, default=0, help="anchorkb: rows per tie-list call (0: from --tie_budget)")
+    ap.add_argument("--tile_split", default="", help="comma-separated weights, one per rank: contiguous tile ranges")
+    ap.add_argument("--tie_skip", type=float, default=0.0, help="anchorkb: when the previous call at this k had at least "
+                    "this fraction of tied rows, skip the first pass and rebuild the lists of every row (0: never)")
     ap.add_argument("--xport", choices=["nccl", "gloo"], default="nccl",
                     help="ref/anchork: transport of the K-lists (gloo = host memory over TCP, no GPU memory for NCCL)")
     ap.add_argument("--oldb", default="", help="stored single-GPU-semantics bytes faissb_k{k}.npz of an earlier run")
@@ -234,10 +257,13 @@ def main():
         assert qn_host.max() < 2 ** 24
         qn = torch.from_numpy(qn_host.astype(np.float32)).to(dev)
     tfmod, tfinfo = (None, {})
-    if a.role in ("anchork", "anchorkb"):
+    if a.role in ("anchork", "anchorkb", "anchorkc"):
         tfmod, tfinfo = load_ak()
         apply_flags(tfmod, a.flags)
         tfinfo["flags"] = a.flags
+        if a.role == "anchorkc":
+            import canon_patch
+            tfinfo["policy"] = canon_patch.install(tfmod)
     # ---- partition and build
     if a.role in ("ref", "anchork"):
         bounds = [a.n * s // W for s in range(W + 1)]
@@ -248,6 +274,16 @@ def main():
         bounds = [0, a.n]
     else:
         tiles = [(nT * g // W, nT * (g + 1) // W) for g in range(W)]
+        if a.tile_split:                         # unequal contiguous ranges; every rank keeps at least one tile
+            wt = np.array([float(x) for x in a.tile_split.split(",")], dtype=np.float64)
+            assert len(wt) == W and (wt > 0).all(), "tile_split needs one positive weight per rank"
+            cut = np.round(np.cumsum(wt) / wt.sum() * nT).astype(np.int64)
+            cut = [0] + [int(c) for c in cut]
+            for g in range(1, W):
+                cut[g] = max(cut[g], cut[g - 1] + 1)
+            cut[W] = nT
+            assert all(cut[g + 1] > cut[g] for g in range(W)), cut
+            tiles = [(cut[g], cut[g + 1]) for g in range(W)]
         t_0, t_1 = tiles[RANK]
         nt = t_1 - t_0
         R0, R1 = t_0 * TC, min(a.n, t_1 * TC)
@@ -298,7 +334,7 @@ def main():
         build["fallback"] = getattr(ix, "fallback", None)
         build["calibration_ok"] = [c_.get("ok") for c_ in (ix.calibration or [])]
         build["calibration_probe_s"] = [c_.get("probe_seconds") for c_ in (ix.calibration or [])]
-        if a.role == "anchorkb":
+        if a.role in ("anchorkb", "anchorkc"):
             assert sh.tile_cols == TC and sh.tile_rows == TR, (sh.tile_cols, TC, sh.tile_rows, TR)
     build["build_s"] = time.time() - tb
     build["mem_after_build"] = mem(dev)
@@ -306,7 +342,7 @@ def main():
         + (f"; shard {build['shard']}" if 'shard' in build else ""))
     nq_full = nq - nq % TR                          # rows [nq_full, nq) form FAISS's partial last query tile
     part_ok = True
-    if a.role == "anchorkb" and not l2 and nq % TR:
+    if a.role == "anchorkb" and (not l2 or a.l2_emu) and nq % TR:
         part_ok = bool(sh.height_ok(nq % TR))       # AnchorK's own check: that height gives full-tile bits
     use_tdtr = bool(a.role == "anchorkb" and not l2 and sh.tdtr_usable())
     if a.role == "anchorkb":
@@ -327,8 +363,9 @@ def main():
                "tile_cols": TC, "tiles": nT, "ks": ks, "nccl_version": ".".join(map(str, torch.cuda.nccl.version())), "transport": a.xport,
                "env": {kk: v for kk, v in os.environ.items() if kk.startswith(("NCCL_", "GLOO_"))},
                "ranks": info, "cells": []}
-        if a.role in ("faissb", "anchorkb"):
+        if a.role in ("faissb", "anchorkb", "anchorkc"):
             out["tiles_per_rank"] = tiles
+            out["tile_split"] = a.tile_split
     keep_max = not l2
 
     # ---- helpers: GPU-staged point-to-point
@@ -357,7 +394,7 @@ def main():
         return {"file": f, "rows": int(n_), "byte_identical": int(idn.sum()),
                 "same_D_bits": int((D[:n_].view(np.int32) == Dr[:n_].view(np.int32)).all(1).sum())}
 
-    def twin_state():
+    def anchork_state():
         """this rank's AnchorK state after a cell (delegation paths, TieEmu / TDTR choices, FAISS out-of-memory
         counters)"""
         ls = dict(getattr(ix, "last_stats", {}) or {})
@@ -469,6 +506,61 @@ def main():
             del Kl
         return KT, IT
 
+    # ---- TieEmu-L2 lists: TieEmuL2.search's tile loop, stopped before its increment and pair pass (a copy here; the
+    # library is unchanged). Keys and ids as lists_faiss returns them: tile-major, -g, tile-relative ids.
+    def emu_l2_on(k):
+        if not (a.l2_emu and l2 and a.role == "anchorkb" and sh.emu_usable()):
+            return False
+        key = tfmod._emu_bucket(k)
+        if a.l2_emu == 2:                           # forced where the engine timed FAISS faster on a small sample
+            return bool(sh.emu_verified.get(key))
+        return sh.emu_choice.get(key) == "emu" and bool(sh.emu_verified.get(key))
+
+    def lists_emu_l2(qrows, k):
+        T = sys.modules[tfmod.__name__ + ".l2"]._TIEEMU_L2
+        em = sh._emu()
+        assert em.n_tiles == nt and em.tile_cols == TC and k > 1, (em.n_tiles, nt, em.tile_cols, TC, k)
+        L = T.lib()
+        q32 = Qd[qrows].contiguous()
+        assert bool(torch.isfinite(q32).all()) and float(q32.abs().max()) <= 6.0e4, "row outside TieEmu-L2's envelope"
+        m_all = len(q32)
+        KT = torch.empty((nt, m_all, k), dtype=torch.float32, device=dev)
+        IT = torch.empty((nt, m_all, k), dtype=torch.int64, device=dev)
+        RB = min(m_all, tfmod.EMU_ROWS_PER_PASS)
+        S = torch.empty((RB, TC), dtype=torch.float32, device=dev)
+        CMN = torch.empty((RB, -(-TC // 32)), dtype=torch.float32, device=dev)
+        FLX = torch.full((RB, -(-TC // 32)), -1, dtype=torch.int32, device=dev)
+        cnt = torch.zeros((m_all, T.NCNT), dtype=torch.int32, device=dev)
+        Xh = em.X16 if (em.exact16 and em.d % 8 == 0) else None
+        OK = torch.empty((RB, nt * k), dtype=torch.float32, device=dev)
+        OV = torch.empty((RB, nt * k), dtype=torch.int64, device=dev)
+        stream = ctypes.c_void_p(torch.cuda.current_stream(dev).cuda_stream)
+        P = T._p
+        for r0 in range(0, m_all, RB):
+            r1 = min(m_all, r0 + RB)
+            mm = r1 - r0
+            qb = q32[r0:r1]
+            q16, E = em.bound(qb)
+            for t in range(nt):
+                c0, c1 = t * TC, min(em.N, (t + 1) * TC)
+                nc = c1 - c0
+                rag = em.ragged_faiss and t == nt - 1 and nc < TC
+                rip = em.ragged_ip(qb, c0, c1) if rag else None
+                T.keys16(q16, em.X16[c0:c1], em.xn[c0:c1], S[:mm], CMN[:mm])
+                if rag:
+                    S[:mm, :nc] = rip
+                    S[:mm, :nc] = em.xn[c0:c1][None, :] + (-2.0 * S[:mm, :nc])
+                ext = (P(qb), P(em.X32), P(E), P(CMN), CMN.stride(0), P(cnt[r0:r1]), em.d, em.tol_mult,
+                       0 if rag else 1, P(Xh), em.DP, P(em.xn))
+                F = (P(FLX), FLX.stride(0)) if rag else (None, 0)
+                T._check(L.tie2_tile(1, P(S), S.stride(0), nc, c0, ctypes.c_void_p(OK.data_ptr() + t * k * 4),
+                                     ctypes.c_void_p(OV.data_ptr() + t * k * 8), nt * k, k, mm, *ext, *F, stream), "tile")
+            torch.cuda.synchronize(dev)
+            KT[:, r0:r1] = -OK[:mm].view(mm, nt, k).permute(1, 0, 2)
+            IT[:, r0:r1] = OV[:mm].view(mm, nt, k).permute(1, 0, 2)
+        del S, CMN, FLX, OK, OV
+        return KT, IT
+
     # ---- TDTR lists (IP): tdtr.search with its pair pass intercepted
     def lists_tdtr(qrows, k):
         T = tfmod._tdtr
@@ -490,6 +582,12 @@ def main():
         else:
             KL = torch.empty((0, nt * k), dtype=torch.float32, device=dev)
             IL = torch.empty((0, nt * k), dtype=torch.int64, device=dev)
+        if KL.shape[0] != len(qrows):               # the library left rows to the caller (out of memory): FAISS lists for all
+            print(f"[{RANK}] tdtr left rows to the caller: {KL.shape[0]} of {len(qrows)} lists, k={k}", flush=True)
+            torch.cuda.empty_cache()
+            KL = torch.zeros((len(qrows), nt * k), dtype=torch.float32, device=dev)
+            IL = torch.zeros((len(qrows), nt * k), dtype=torch.int64, device=dev)
+            ok = torch.zeros(len(qrows), dtype=torch.bool, device=dev)
         assert KL.shape == (len(qrows), nt * k), (KL.shape, len(qrows), nt, k)
         return KL, IL, ok, stt
 
@@ -545,7 +643,11 @@ def main():
         OV = recvI.view(nT, mp, k).permute(1, 0, 2).reshape(mp, nT * k)
         del recvK, recvI
         rows_p = qrows[p0:p1]
-        Db, Ib = pair_pass(OK, OV, k, Qd[rows_p].contiguous())
+        if mp:
+            Db, Ib = pair_pass(OK, OV, k, Qd[rows_p].contiguous())
+        else:                                       # fewer rows than workers: this owner has none (empty CUDA grid)
+            Db = torch.empty((0, k), dtype=torch.float32, device=dev)
+            Ib = torch.empty((0, k), dtype=torch.int64, device=dev)
         if l2:
             Db = qn[rows_p].view(-1, 1) - Db
         torch.cuda.synchronize(dev)
@@ -611,55 +713,72 @@ def main():
         return Dout, Iout, tm
 
     # ================================================================ single-GPU semantics: AnchorK's lists
+    LAST_TIE = {}
+
     def call_anchorkb(k):
         tm = {}
-        k1 = k + 1
-        fresh()
-        barrier()
-        tc = time.perf_counter()
-        D1, I1 = ix.search(Q, k1)
-        torch.cuda.synchronize(dev)
-        tm["phase1"] = time.perf_counter() - tc
-        ls = dict(getattr(ix, "last_stats", {}) or {})
-        tm["phase1_paths"] = ls.get("rows_by_path")
-        prep_comm()
-        tg = time.perf_counter()
-        Dl = torch.from_numpy(np.ascontiguousarray(D1)).to(dev)
-        Il = torch.from_numpy(np.ascontiguousarray(I1)).to(dev)
-        Il = torch.where(Il >= 0, Il + R0, Il)
-        tie_rows = None
-        Dout = Iout = None
-        if RANK == 0:
-            Ds, Is = [Dl], [Il]
-            for r in range(1, W):
-                Ds.append(recv_t((nq, k1), torch.float32, r)); Is.append(recv_t((nq, k1), torch.int64, r))
-            torch.cuda.synchronize(dev)
-            tm["gather1"] = time.perf_counter() - tg
-            tmg = time.perf_counter()
-            Dc = torch.cat(Ds, 1); Ic = torch.cat(Is, 1)
-            vals, pos = torch.sort(Dc, dim=1, descending=keep_max)
-            top = vals[:, :k1]
-            tie = (top[:, 1:] == top[:, :-1]).any(1)
-            Dout = top[:, :k].cpu().numpy().copy()
-            Iout = torch.gather(Ic, 1, pos[:, :k]).cpu().numpy().copy()
-            tie_rows = torch.nonzero(tie).flatten()
-            ntie = torch.tensor([len(tie_rows)], dtype=torch.int64, device=dev)
-            torch.cuda.synchronize(dev)
-            tm["merge"] = time.perf_counter() - tmg
+        skip = bool(a.tie_skip > 0 and LAST_TIE.get(k, 0) >= a.tie_skip * nq)
+        tm["first_pass_skipped"] = int(skip)
+        if skip:                                    # nearly every row ties: its first-pass work would be thrown away
+            fresh()
+            barrier()
+            tc = time.perf_counter()
+            tm.update(phase1=0.0, gather1=0.0, merge=0.0, phase1_paths=None)
+            prep_comm()
+            Dout = np.empty((nq, k), np.float32) if RANK == 0 else None
+            Iout = np.empty((nq, k), np.int64) if RANK == 0 else None
+            tie_rows = torch.arange(nq, device=dev)
+            n_tie = nq
+            tb_ = time.perf_counter()
         else:
-            send_t(Dl, 0); send_t(Il, 0)
+            k1 = k + 1
+            fresh()
+            barrier()
+            tc = time.perf_counter()
+            D1, I1 = ix.search(Q, k1)
             torch.cuda.synchronize(dev)
-            tm["gather1"] = time.perf_counter() - tg
-            ntie = torch.zeros(1, dtype=torch.int64, device=dev)
-        prep_comm()
-        tb_ = time.perf_counter()
-        if W > 1:
-            dist.broadcast(ntie, 0)
-        n_tie = int(ntie.item())
-        if RANK != 0:
-            tie_rows = torch.empty(n_tie, dtype=torch.int64, device=dev)
-        if W > 1 and n_tie:
-            dist.broadcast(tie_rows, 0)
+            tm["phase1"] = time.perf_counter() - tc
+            ls = dict(getattr(ix, "last_stats", {}) or {})
+            tm["phase1_paths"] = ls.get("rows_by_path")
+            prep_comm()
+            tg = time.perf_counter()
+            Dl = torch.from_numpy(np.ascontiguousarray(D1)).to(dev)
+            Il = torch.from_numpy(np.ascontiguousarray(I1)).to(dev)
+            Il = torch.where(Il >= 0, Il + R0, Il)
+            tie_rows = None
+            Dout = Iout = None
+            if RANK == 0:
+                Ds, Is = [Dl], [Il]
+                for r in range(1, W):
+                    Ds.append(recv_t((nq, k1), torch.float32, r)); Is.append(recv_t((nq, k1), torch.int64, r))
+                torch.cuda.synchronize(dev)
+                tm["gather1"] = time.perf_counter() - tg
+                tmg = time.perf_counter()
+                Dc = torch.cat(Ds, 1); Ic = torch.cat(Is, 1)
+                vals, pos = torch.sort(Dc, dim=1, descending=keep_max)
+                top = vals[:, :k1]
+                tie = (top[:, 1:] == top[:, :-1]).any(1)
+                Dout = top[:, :k].cpu().numpy().copy()
+                Iout = torch.gather(Ic, 1, pos[:, :k]).cpu().numpy().copy()
+                tie_rows = torch.nonzero(tie).flatten()
+                ntie = torch.tensor([len(tie_rows)], dtype=torch.int64, device=dev)
+                torch.cuda.synchronize(dev)
+                tm["merge"] = time.perf_counter() - tmg
+            else:
+                send_t(Dl, 0); send_t(Il, 0)
+                torch.cuda.synchronize(dev)
+                tm["gather1"] = time.perf_counter() - tg
+                ntie = torch.zeros(1, dtype=torch.int64, device=dev)
+            prep_comm()
+            tb_ = time.perf_counter()
+            if W > 1:
+                dist.broadcast(ntie, 0)
+            n_tie = int(ntie.item())
+            if RANK != 0:
+                tie_rows = torch.empty(n_tie, dtype=torch.int64, device=dev)
+            if W > 1 and n_tie:
+                dist.broadcast(tie_rows, 0)
+            LAST_TIE[k] = n_tie
         torch.cuda.synchronize(dev)
         tm["bcast"] = time.perf_counter() - tb_
         tm["tie_rows"] = n_tie
@@ -672,12 +791,30 @@ def main():
             C = rmin_int(max(64, int(a.tie_budget * free) // per_row))
             if not use_tdtr and n_tie > C:     # FAISS lists: whole 512-row query tiles waste no padded rows
                 C = (C // TR) * TR if C >= TR else (TR if C >= TR // 2 else C)
+            if a.tie_chunk:
+                C = a.tie_chunk
             tm["tie_chunk"] = C
             for c0 in range(0, n_tie, C):
                 rows = tie_rows[c0:c0 + C]
                 tl = time.perf_counter()
                 tmaj = False
-                if not use_tdtr:
+                if emu_l2_on(k):
+                    tmaj = True
+                    full = torch.nonzero(rows < nq_full if not part_ok else torch.ones(len(rows), dtype=torch.bool, device=dev)).flatten()
+                    rest = torch.nonzero(rows >= nq_full).flatten() if not part_ok else full[:0]
+                    KL = torch.empty((nt, len(rows), k), dtype=torch.float32, device=dev)
+                    IL = torch.empty((nt, len(rows), k), dtype=torch.int64, device=dev)
+                    if len(full):
+                        Ke, Ie = lists_emu_l2(rows[full], k)
+                        KL[:, full] = Ke; IL[:, full] = Ie
+                        del Ke, Ie
+                    if len(rest):
+                        Ke, Ie = lists_faiss(rows[rest], k)
+                        KL[:, rest] = Ke; IL[:, rest] = Ie
+                        del Ke, Ie
+                    tm["rows_emu_lists"] = tm.get("rows_emu_lists", 0) + len(full)
+                    tm["rows_faiss_lists"] += len(rest)
+                elif not use_tdtr:
                     KL, IL = lists_faiss(rows, k)
                     tmaj = True
                     tm["rows_faiss_lists"] += len(rows)
@@ -711,6 +848,46 @@ def main():
         tm["total"] = time.perf_counter() - tc
         return Dout, Iout, tm
 
+    # ================================================================ canonical arm
+    def call_anchorkc(k):
+        tm = {}
+        fresh()
+        barrier()
+        tc = time.perf_counter()
+        D1, I1 = ix.search(Q, k)
+        torch.cuda.synchronize(dev)
+        tm["phase1"] = time.perf_counter() - tc
+        ls = dict(getattr(ix, "last_stats", {}) or {})
+        tm["phase1_paths"] = ls.get("rows_by_path")
+        tm["tie_rows"] = ls.get("tie_rows", 0)
+        prep_comm()
+        tg = time.perf_counter()
+        Dl = torch.from_numpy(np.ascontiguousarray(D1)).to(dev)
+        Il = torch.from_numpy(np.ascontiguousarray(I1)).to(dev)
+        Il = torch.where(Il >= 0, Il + R0, Il)
+        Dout = Iout = None
+        if RANK == 0:
+            Ds, Is = [Dl], [Il]
+            for r in range(1, W):
+                Ds.append(recv_t((nq, k), torch.float32, r)); Is.append(recv_t((nq, k), torch.int64, r))
+            torch.cuda.synchronize(dev)
+            tm["gather1"] = time.perf_counter() - tg
+            tmg = time.perf_counter()
+            # ranks hold ascending identifier ranges and every list is in (score, identifier) order, so a stable sort
+            # on the score of the concatenation in rank order is the (score, identifier) order
+            Dc = torch.cat(Ds, 1); Ic = torch.cat(Is, 1)
+            vals, pos = torch.sort(Dc, dim=1, descending=keep_max, stable=True)
+            Dout = vals[:, :k].cpu().numpy().copy()
+            Iout = torch.gather(Ic, 1, pos[:, :k]).cpu().numpy().copy()
+            torch.cuda.synchronize(dev)
+            tm["merge"] = time.perf_counter() - tmg
+        else:
+            send_t(Dl, 0); send_t(Il, 0)
+            torch.cuda.synchronize(dev)
+            tm["gather1"] = time.perf_counter() - tg
+        tm["total"] = time.perf_counter() - tc
+        return Dout, Iout, tm
+
     # ================================================================ single-GPU FAISS (smoke)
     def call_single(k):
         torch.cuda.synchronize(dev)
@@ -719,7 +896,7 @@ def main():
         return D, I, {"total": time.perf_counter() - t0}
 
     # ================================================================ timed loop
-    warm = a.warm if a.warm >= 0 else (8 if a.role in ("anchork", "anchorkb") else 1)
+    warm = a.warm if a.warm >= 0 else (8 if a.role in ("anchork", "anchorkb", "anchorkc") else 1)
     if a.bdir:
         os.makedirs(a.bdir, exist_ok=True)
     if a.refdir and RANK == 0:
@@ -736,6 +913,8 @@ def main():
                 call_faissb(k)
             elif a.role == "anchorkb":
                 call_anchorkb(k)
+            elif a.role == "anchorkc":
+                call_anchorkc(k)
             else:
                 call_single(k)
         WARMPHASE[0] = False
@@ -752,11 +931,12 @@ def main():
                 if RANK == 0:
                     Dm, Im, Dall, Iall = res_
             else:
-                fn = {"faissb": call_faissb, "anchorkb": call_anchorkb, "single": call_single}[a.role]
+                fn = {"faissb": call_faissb, "anchorkb": call_anchorkb, "anchorkc": call_anchorkc, "single": call_single}[a.role]
                 Dm, Im, rec = fn(k)
             # per-rank timings of this call (every rank's numeric fields)
             mine = {kk: (float(v) if isinstance(v, (int, float)) else v) for kk, v in rec.items()
-                    if kk in NUMK or kk in ("tie_rows", "rows_tdtr_ok", "rows_faiss_lists", "tie_chunk", "qchunk",
+                    if kk in NUMK or kk in ("tie_rows", "rows_tdtr_ok", "rows_faiss_lists", "rows_emu_lists", "first_pass_skipped",
+                                            "tie_chunk", "qchunk",
                                             "bytes_cross_node", "bytes_same_node", "phase1_paths", "tdtr_stats")}
             allr = gather_obj(mine)
             if RANK != 0:
@@ -775,9 +955,9 @@ def main():
             if a.oldref:
                 c_ = cmp_file(Dm, Im, os.path.join(a.oldref, f"k{k}.npz"))
                 cmps["oldR"].append(c_)
-            if a.oldb and a.role in ("faissb", "anchorkb"):       # stored bytes of an earlier run
+            if a.oldb and a.role in ("faissb", "anchorkb", "anchorkc"):       # stored bytes of an earlier run
                 cmps["oldb"].append(cmp_file(Dm, Im, os.path.join(a.oldb, f"faissb_k{k}.npz")))
-            if a.role in ("faissb", "anchorkb", "single"):
+            if a.role in ("faissb", "anchorkb", "anchorkc", "single"):
                 cmps["b1node"].append(cmp_file(Dm, Im, os.path.join(a.ref_b, f"tileb_k{k}.npz") if a.ref_b else ""))
                 cmps["single"].append(cmp_file(Dm, Im, os.path.join(a.ref_single, f"single_um_k{k}_all.npz")
                                                if a.ref_single else ""))
@@ -785,13 +965,13 @@ def main():
                     cmps["faissb"].append(cmp_file(Dm, Im, os.path.join(a.bdir, f"faissb_k{k}.npz")))
             log(f"k={k} rep {rep}: {_summ(a.role, rec_all, W)}; ==R {cmps['R'][-1] if cmps['R'] else None} "
                 f"==b1 {_bi(cmps['b1node'])} ==single {_bi(cmps['single'])} ==faissb {_bi(cmps['faissb'])}")
-        tstate = gather_obj(twin_state()) if tfmod is not None else None
+        tstate = gather_obj(anchork_state()) if tfmod is not None else None
         if RANK != 0:
             continue
         D0, I0 = first
         if a.role == "ref" and a.save_ref:
             np.savez(os.path.join(a.refdir, f"k{k}.npz"), D=D0, I=I0, Dall=Dall, Iall=Iall)
-        if a.role in ("faissb", "anchorkb", "single") and a.bdir:
+        if a.role in ("faissb", "anchorkb", "anchorkc", "single") and a.bdir:
             np.savez(os.path.join(a.bdir, (f"single_um_k{k}_all" if a.role == "single" else f"{a.role}_k{k}") + ".npz"),
                      D=D0, I=I0)
         cell = {"k": k, "rows": nq, "reps": a.reps, "warm_calls": warm, "wall_s_cell": time.time() - tk0,
@@ -819,6 +999,18 @@ def main():
                         "gather", "tile"):
                 if any(key in pr for r in recs for pr in r["per_rank"]):
                     cell[key + "_max_rank"] = tstats(mx(key))
+            if a.role == "anchorkc":            # keys against faissb's bytes (identifiers may differ on ties)
+                for nm_, fz in (("faissb", os.path.join(a.bdir, f"faissb_k{k}.npz") if a.bdir else ""),
+                                ("oldb", os.path.join(a.oldb, f"faissb_k{k}.npz") if a.oldb else "")):
+                    if fz and os.path.exists(fz):
+                        zb = np.load(fz)
+                        same = (D0 == zb["D"]).all(1)
+                        cell[f"keys_equal_{nm_}_rows"] = int(same.sum())
+                        cell[f"keys_equal_{nm_}_file"] = fz
+                        cell[f"ids_equal_{nm_}_rows"] = int((I0 == zb["I"]).all(1).sum())
+                eq_ = D0[:, 1:] == D0[:, :-1]
+                asc_ = (~eq_) | (I0[:, 1:] > I0[:, :-1])
+                cell["order_ok_rows"] = int((asc_.all(1) & ((D0[:, 1:] <= D0[:, :-1]) if keep_max else (D0[:, 1:] >= D0[:, :-1])).all(1)).sum())
             for key in ("tie_rows", "qchunk", "tie_chunk"):
                 if key in recs[0]["per_rank"][0]:
                     cell[key] = [r["per_rank"][0].get(key) for r in recs]
@@ -828,7 +1020,7 @@ def main():
                                                            for r in recs]
                 cell["phase1_paths_rank"] = [pr.get("phase1_paths") for pr in recs[-1]["per_rank"]]
                 cell["fixed_rows"] = [nq - t for t in cell["tie_rows"]]
-            if a.role in ("faissb", "anchorkb"):
+            if a.role in ("faissb", "anchorkb"):     # (not anchorkc: its wire is gather1 only)
                 cell["bytes_cross_node_per_call"] = float(np.median([sum(pr.get("bytes_cross_node", 0) for pr in r["per_rank"])
                                                                      for r in recs]))
                 cell["bytes_same_node_per_call"] = float(np.median([sum(pr.get("bytes_same_node", 0) for pr in r["per_rank"])

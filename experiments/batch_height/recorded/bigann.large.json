@@ -1,0 +1,39 @@
+{
+ "data": "bigann",
+ "metric": "l2",
+ "n": 10000000,
+ "nq": 2048,
+ "faiss": "1.8.0",
+ "cells": [
+  {
+   "k": 10,
+   "rows_with_equal_keys": 16,
+   "repeat_rows_equal": 2048,
+   "h122_rows_equal": 2048,
+   "h612_rows_equal": 2048,
+   "h1024_rows_equal": 2048,
+   "h1_rows_equal_of_64": 64,
+   "shuffled_rows_equal": 2048
+  },
+  {
+   "k": 100,
+   "rows_with_equal_keys": 805,
+   "repeat_rows_equal": 2048,
+   "h122_rows_equal": 2048,
+   "h612_rows_equal": 2048,
+   "h1024_rows_equal": 2048,
+   "h1_rows_equal_of_64": 64,
+   "shuffled_rows_equal": 2048
+  },
+  {
+   "k": 1000,
+   "rows_with_equal_keys": 2048,
+   "repeat_rows_equal": 2048,
+   "h122_rows_equal": 2048,
+   "h612_rows_equal": 2048,
+   "h1024_rows_equal": 2048,
+   "h1_rows_equal_of_64": 64,
+   "shuffled_rows_equal": 2048
+  }
+ ]
+}

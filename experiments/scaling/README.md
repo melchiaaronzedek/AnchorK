@@ -1,6 +1,6 @@
 # Scaling in one node
 
-Produces the replica-scaling figure (`make_scaling.py`): Deep 100M, 10^5 queries per call, K = 10 / 100 / 1000, FAISS
+Produces the replica-scaling and energy numbers of the evaluation: Deep 100M, 10^5 queries per call, K = 10 / 100 / 1000, FAISS
 IndexReplicas and AnchorK (one worker process per GPU), every AnchorK output compared with FAISS's.
 
     for G in 1 2 4 8; do CUDA_VISIBLE_DEVICES=$(seq -s, 0 $((G-1))) bash scale.sh; done

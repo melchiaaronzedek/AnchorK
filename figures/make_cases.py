@@ -31,7 +31,7 @@ OUTP = str(OUT)
 FS = 8.0              # body text (pt, printed size)
 FSL = 8.5             # case labels / column headers
 W = 516.0 / 72  # printed width: 0.78\textwidth of IEEEtran conference (516 pt)
-H = 2.0
+H = 1.72
 TH = 0.66             # thumbnail size (in)
 P = 1.42              # thumbnail pitch (in)
 X_LAB = 0.01          # label column
@@ -56,6 +56,12 @@ def main():
 
     def thumb(row, x, y, edge):
         im = Image.open(f"{OUTD}/img/{row}/thumb.png")
+        try:                                   # the source image when it is larger than the stored thumbnail
+            raw = Image.open(f"{OUTD}/img/{row}/raw.bin").convert("RGB")
+            if raw.size[0] > im.size[0]:
+                im = raw
+        except OSError:
+            pass
         w, h = im.size
         s = TH / max(w, h)
         iw, ih = w * s, h * s
@@ -80,9 +86,8 @@ def main():
     c = C["c_different_images_equal_score"]
     yrow = ybot - 0.04
     s9 = [r for r in c["ranks"]["faiss"] if r["row"] in c["tied_rows"]][0]["score_hex"]
-    t(X_LAB, yrow, "(a) top-100 search", fontsize=FSL, weight="bold")
-    t(X_LAB, yrow - 0.14, "query (caption):\n“" + "\n".join(textwrap.wrap(c["query_caption"], 22)) + "”\n"
-      f"ranks 30, 31 of 12.8M:\ntwo different images,\nequal score {hx(s9)}")
+    t(X_LAB, yrow, "(a) DataComp 12.8M", fontsize=FSL, weight="bold")
+    t(X_LAB, yrow - 0.14, f"Query 1902\nRanks 30 and 31\nSame score:\n{hx(s9)}")
     yi = yrow - 0.16 - TH
 
     def diff_group(x0, lib, label):
@@ -93,35 +98,32 @@ def main():
             ih = thumb(r["row"], x, yi, DIFF)
             cap = c["items"][str(r["row"])]["caption"]
             t(x, yi + (TH - ih) / 2 - 0.04, f"#{r['rank']}  id {r['row']}\n“{cap}”")
-        t(x0 + TH + (P - TH) / 2, yi + TH / 2, "≈", ha="center", va="center", fontsize=12, color=DIFF,
-          weight="bold")
-        t(x0 + P + TH + 0.06, yi + TH - 0.01, "same score,\ndifferent\nimage", color=DIFF)
-    diff_group(X_L, "faiss", "FAISS GPU fp32 (reference)")
-    diff_group(X_R, "torch", "PyTorch fp32 (same fp32 score bits)")
+        t(x0 + TH + (P - TH) / 2, yi + TH / 2, "same\nscore", ha="center", va="center", fontsize=8, color=DIFF)
+    diff_group(X_L, "faiss", "FAISS")
+    diff_group(X_R, "torch", "PyTorch")
     ybot = yi + 0.10 - 2 * LH - 0.08
     sep(ybot)
 
     # ---------- (b) ----------
     d = C["d_bigann_gt"]
     yrow = ybot - 0.04
-    t(X_LAB, yrow, "(b) BIGANN-10M GT", fontsize=FSL, weight="bold")
-    t(X_LAB, yrow - 0.14, f"query {d['query']}; integer L2\ndistances (exact in fp32);\n"
-      "tied ids are different\nvectors")
+    t(X_LAB, yrow, "(b) BIGANN 10M", fontsize=FSL, weight="bold")
+    t(X_LAB, yrow - 0.14, f"Query {d['query']}\nRanks 2 and 3\nSame distance")
     cx = [0.0, 0.40, 1.00, 1.80]
-    for x0, key, label in ((X_L, "published_id", "published GT (big-ann-benchmarks)"),
-                           (X_R, "faiss_id", "FAISS 1.8.0 (same distance bits)")):
+    for x0, key, label in ((X_L, "published_id", "Published ground truth"),
+                           (X_R, "faiss_id", "FAISS")):
         t(x0, yrow, label, color=GREY)
         y = yrow - 0.14
         for j, h in enumerate(["rank", "distance", "bits", "id"]):
             t(x0 + cx[j], y, h, weight="bold")
-        for r in d["rows"]:
+        for r in [q for q in d["rows"] if q["differs"]]:
             y -= LH
             if r["differs"]:
                 ax.add_patch(Rectangle((x0 - 0.02, y - LH + 0.005), 2.45, LH, fc="#E3EEF7", ec="none"))
             for j, v in enumerate([str(r["rank"]), str(int(r["dist"])), hx(r["dist_hex"]), str(r[key])]):
                 t(x0 + cx[j], y, v, **({"color": DIFF, "weight": "bold"} if (j == 3 and r["differs"]) else {}))
     print("lowest text baseline (in):", round(y - LH, 3))
-    fig.savefig(f"{OUTP}/cases.pdf")
+    fig.savefig(f"{OUTP}/cases.pdf", dpi=400)
     fig.savefig(f"{OUTP}/cases.png", dpi=200)
     print("wrote", f"{OUTP}/cases.pdf", "W =", round(W, 3), "in, H =", H, "in")
 

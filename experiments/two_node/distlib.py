@@ -9,7 +9,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from common import datasets  # noqa: E402
 
 DS = {"deep": {"query": "query.public.10K.fbin", "metric": "ip"},
-      "bigann": {"query": "query.public.10K.u8bin", "metric": "l2"}}
+      "bigann": {"query": "query.public.10K.u8bin", "metric": "l2"},
+      "datacomp": {"query": "query.b32_txt.100K.fbin", "metric": "ip"}}
 MMAP = True
 
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Food-101 figure: embeddings (once), self-joins with every method, then the flip and kNN analyses.
+# Food-101 (optional, not in the paper): embeddings (once), self-joins with every method, then the flip and kNN analyses.
 # Needs 2 GPUs (faiss2). Env: PY (torch + faiss), CPY (cuVS environment), EPY (transformers + Pillow; default PY).
 HERE=$(cd "$(dirname "$0")" && pwd)
 PY=${PY:-python}; CPY=${CPY:-$PY}; EPY=${EPY:-$PY}

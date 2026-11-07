@@ -1,5 +1,5 @@
-"""AnchorK against FAISS 1.8.0 and native fp32 baselines, one role per fresh process (breadth table, reproducibility
-figure).
+"""AnchorK against FAISS 1.8.0 and native fp32 baselines, one role per fresh process (one-GPU
+table).
 
   python native.py --role {faiss,anchork,torch,cuvs} --data deep --metric ip --n 10000000 --nq 512 --qoff 5632 \
       --k 10 --run DIR

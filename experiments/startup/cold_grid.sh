@@ -1,6 +1,6 @@
 #!/bin/bash
 # Start-up / break-even grid. For every (nq, K) and both orders (fwd: FAISS first, rev: AnchorK first; the rev
-# order runs with a warm kernel cache, as the break-even figure uses), two fresh processes, then compare_cold.py.
+# order runs with a warm kernel cache, as the break-even numbers use), two fresh processes, then compare_cold.py.
 #   DATA=deep METRIC=ip N=10000000 QS="512" KS="10" bash cold_grid.sh
 #   DATA=datacomp METRIC=ip N=12800000 ...      DATA=bigann METRIC=l2 N=10000000 ...
 HERE=$(cd "$(dirname "$0")" && pwd)

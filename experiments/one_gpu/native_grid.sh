@@ -1,5 +1,5 @@
 #!/bin/bash
-# Breadth table and reproducibility figure: one fresh process per role (FAISS first), for each dataset spec
+# One-GPU table: one fresh process per role (FAISS first), for each dataset spec
 # "data metric n", 512 queries at offset 5632, K = 10; then compare_native.py.
 #   bash native_grid.sh "deep ip 10000000" "deep ip 50000000" "deep ip 100000000" "t2i ip 50000000" \
 #        "laion ip 20000000" "datacomp ip 12800000" "bigann l2 10000000" "bigann l2 50000000"
