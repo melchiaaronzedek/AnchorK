@@ -3,7 +3,7 @@ from operator import index as _integer
 
 import numpy as np
 
-__version__ = "1.1.1"
+__version__ = "1.2.0"
 __all__ = ["Index"]
 
 
@@ -13,7 +13,7 @@ class Index:
     IDs follow insertion order. Use one index from one thread at a time.
     """
 
-    def __init__(self, d, metric="ip", order="canonical", gpus=None):
+    def __init__(self, d, metric="ip", order="canonical", gpus=None, *, parallel=True):
         self.d = _integer(d)
         if self.d < 1 or metric not in ("ip", "l2"):
             raise ValueError("Use a positive dimension and metric 'ip' or 'l2'")
@@ -26,10 +26,16 @@ class Index:
         if order == "compat" and len(self.gpus) != 1:
             raise ValueError("FAISS compatibility requires exactly one GPU")
         self.metric, self.order = metric, order
+        self.parallel = parallel
+        self._pool = None
         self.reset()
 
     def reset(self):
         """Clear the index and restart IDs at zero."""
+        if self._pool is not None:
+            self._pool.shutdown(wait=True)
+            self._pool = None
+        self._warm = set()
         self._parts = []
         self._shards = None
         self.ntotal = 0
@@ -57,6 +63,7 @@ class Index:
             self._parts.append(x.copy())
             self.ntotal += len(x)
             self._shards = None
+            self._warm.clear()
 
     def search(self, q, k):
         """Return float32 scores and int64 IDs, each of shape (len(q), k)."""

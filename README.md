@@ -69,7 +69,9 @@ index.add(x)
 scores, ids = index.search(q, 10)
 ```
 
-Use `gpus=[0, 1]` to split a canonical index over two devices. The adapter searches the shards sequentially and merges by score and global ID. For GPU FAISS order use `order="compat", gpus=0`. The public compatibility interface supports one GPU and K from 2 through min(1000, ntotal). Compatible L2 requires integer inputs in [0, 255].
+Use `gpus=[0, 1]` to split a canonical index over two devices. The first search for each query batch size and K prepares the shards one at a time. Subsequent calls search them concurrently and merge the results by score and global ID. Adding vectors or resetting the index clears the warm-up state. Pass `parallel=False` to search sequentially. Each index accepts one caller at a time.
+
+For GPU FAISS order use `order="compat", gpus=0`. The public compatibility interface supports one GPU and K from 2 through min(1000, ntotal). Compatible L2 requires integer inputs in [0, 255].
 
 ### Check two GPUs
 
@@ -80,6 +82,10 @@ python3 tests/gpu_multi.py
 ```
 
 The test checks which GPU holds each shard and compares scores and IDs byte for byte with a single GPU. It covers inner product and squared L2, ties across shards, reversed device order, and an uneven split after adding a vector. Device numbers refer to the GPUs visible to the process.
+
+### Benchmark two GPUs
+
+Run `python3 run/benchmark_multi.py` on two idle GPUs. The script compares a single GPU with sequential and parallel searches over the same two shards. It uses 2,097,152 and 16,777,216 vectors at K = 10. It rotates the three modes, checks scores and IDs against a single GPU, and reports 21 host-to-host search times after four warm-ups per mode. Timings include the CPU merge. The input arrays are generated locally. Allow 80 GiB of host memory for the larger cases. See [H200 timings and raw samples](docs/h200.md).
 
 ## Compare with FAISS
 

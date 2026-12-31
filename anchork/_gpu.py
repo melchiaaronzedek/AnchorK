@@ -1,4 +1,5 @@
 """Adapter for the native engine built by run/build_local.sh."""
+from concurrent.futures import ThreadPoolExecutor, wait
 import importlib
 import os
 from pathlib import Path
@@ -62,18 +63,39 @@ def search(index, queries, k):
                         shard = constructor(index.d, [device], [index._parts[0][start:end]])
                     shards.append((start, end-start, shard))
                 index._shards = shards
-            results = []
-            for device, (offset, length, shard) in zip(index.gpus, index._shards):
-                # Canonical L2 and small IP indexes allocate on the current device
-                # during the first search. Re-enter it for later queries as well.
+            def run(item):
+                device, (offset, length, shard) = item
                 with torch.cuda.device(device):
                     scores, ids = shard.search(queries, min(k, length))
-                results.append((scores, ids + offset))
+                return scores, ids + offset
+
+            tasks = list(zip(index.gpus, index._shards))
+            results = _dispatch(index, (len(queries), k), tasks, run)
             if len(results) == 1:
                 return results[0]
             return _merge(results, k, index.metric)
         finally:
             engine.TIE_ORDER = previous
+
+
+def _dispatch(index, key, tasks, run):
+    # Calibration and initial graph capture must finish before concurrent replay.
+    if len(tasks) == 1 or not index.parallel or key not in index._warm:
+        results = [run(task) for task in tasks]
+        if len(tasks) > 1:
+            index._warm.add(key)
+        return results
+
+    if index._pool is None:
+        index._pool = ThreadPoolExecutor(max_workers=len(index.gpus), thread_name_prefix="anchork")
+    futures = []
+    try:
+        for task in tasks:
+            futures.append(index._pool.submit(run, task))
+    finally:
+        # Drain all work before the caller restores the engine's global tie order.
+        wait(futures)
+    return [future.result() for future in futures]
 
 
 def _merge(results, k, metric):

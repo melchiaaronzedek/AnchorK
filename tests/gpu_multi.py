@@ -29,7 +29,13 @@ def compare(single, split, queries, k):
     caller = torch.cuda.current_device()
     expected = single.search(queries, k)
     placement(single)
+    # First use of a shape prepares its graphs serially. Check both calls.
+    warmup = split.search(queries, k)
     result = split.search(queries, k)
+    if split._pool is None:
+        raise AssertionError("Parallel path was not exercised")
+    if any(a.tobytes() != b.tobytes() for a, b in zip(warmup, expected, strict=True)):
+        raise AssertionError("Mismatch during warm-up")
     placement(split)
     if torch.cuda.current_device() != caller:
         raise AssertionError("Search changed the caller's CUDA device")
