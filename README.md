@@ -73,7 +73,7 @@ Use `gpus=[0, 1]` to split a canonical index over two devices. The first search 
 
 For GPU FAISS order use `order="compat", gpus=0`. The public compatibility interface supports one GPU and K from 2 through min(1000, ntotal). Compatible L2 requires integer inputs in [0, 255].
 
-### Check two GPUs
+### Check multi-GPU search
 
 Use a fresh build from this checkout. Older builds can capture graphs on the wrong device. With two GPUs allocated and the environment above, run
 
@@ -83,13 +83,21 @@ python3 tests/gpu_multi.py
 
 The test checks which GPU holds each shard and compares scores and IDs byte for byte with a single GPU. It covers inner product and squared L2, ties across shards, reversed device order, and an uneven split after adding a vector. Device numbers refer to the GPUs visible to the process.
 
-### Benchmark two GPUs
+For four or eight devices, use `gpus=list(range(4))` or `gpus=list(range(8))`. Run the corresponding test with `python3 tests/gpu_multi.py --gpus 4` or `--gpus 8`.
 
-Run `python3 run/benchmark_multi.py` on two idle GPUs. The script compares a single GPU with sequential and parallel searches over the same two shards. It uses 2,097,152 and 16,777,216 vectors at K = 10. It rotates the three modes, checks scores and IDs against a single GPU, and reports 21 host-to-host search times after four warm-ups per mode. Timings include the CPU merge. The input arrays are generated locally. Allow 80 GiB of host memory for the larger cases. See [H200 timings and raw samples](docs/h200.md).
+### Benchmark GPU scaling
+
+On eight GPUs, run `python3 run/benchmark_multi.py --scale` to compare 1, 2, 4 and 8 GPUs on the same data. Allow 160 GiB of host memory to keep all four indexes resident. The benchmark checks device placement and compares every score and ID with the single-GPU result. See [H200 scaling and raw timings](docs/scaling.md).
+
+A fresh build includes the native CPU merge for up to eight shards. It reads the next candidate from each sorted list and stops after K selections. Older builds without this library use the NumPy merge.
+
+### Compare parallel and sequential search
+
+Run `python3 run/benchmark_multi.py` on two idle GPUs. The script compares a single GPU with sequential and parallel searches over the same two shards. It uses 2,097,152 and 16,777,216 vectors at K = 10. It rotates the three modes, checks scores and IDs against a single GPU, and reports 21 host-to-host search times after four warm-ups per mode. Timings include the CPU merge. The input arrays are generated locally. Allow 80 GiB of host memory for the larger cases. See [the original two-GPU measurements with the NumPy merge](docs/h200.md).
 
 ## Compare with FAISS
 
-The build writes a separate copy of the engine and four native libraries to `build/local`. The selector test compares scores and IDs byte for byte with FAISS at K = 2, 10 and 100.
+The build writes a separate copy of the engine and five native libraries to `build/local`. The selector test compares scores and IDs byte for byte with FAISS at K = 2, 10 and 100.
 
 [Generate two identical tiles](examples/inputs.py) to put tied vectors on opposite sides of a tile boundary. The example writes about 193 MiB under `build/example`. Run each search in a separate process on one available GPU.
 

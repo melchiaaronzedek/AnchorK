@@ -8,13 +8,16 @@ import threading
 
 import numpy as np
 
+from ._merge import load_merge, merge
+
 # The research engine reads its output order from a module global.
 _lock = threading.RLock()
 _engine = None
+_host_merge = None
 
 
 def _load():
-    global _engine
+    global _engine, _host_merge
     if _engine is not None:
         return _engine
     path = os.environ.get("ANCHORK_ENGINE")
@@ -41,6 +44,7 @@ def _load():
         sys.path[:] = original
         raise
     # The engine imports probe and selector modules lazily.
+    _host_merge = load_merge(root)
     _engine = engine
     return engine
 
@@ -73,6 +77,8 @@ def search(index, queries, k):
             results = _dispatch(index, (len(queries), k), tasks, run)
             if len(results) == 1:
                 return results[0]
+            if _host_merge is not None and len(results) <= 8:
+                return merge(_host_merge, results, k, index.metric)
             return _merge(results, k, index.metric)
         finally:
             engine.TIE_ORDER = previous

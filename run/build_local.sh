@@ -12,6 +12,7 @@ cp -R anchork run build/local/
 cd build/local/anchork
 test -z "$(find . -name '*.so' -print -quit)"
 gcc -shared -O3 -fPIC -o faissprops/libfaissprops.so faissprops/faissprops.c -ldl -pthread
+gcc -shared -O3 -fPIC -o merge/libmerge.so merge/topk.c
 bash twinflat/build_tdtr.sh
 bash tieemu/build.sh
 bash tieemu/build_l2.sh

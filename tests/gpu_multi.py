@@ -1,4 +1,5 @@
-"""Compare one and two CUDA devices, including actual shard placement."""
+"""Compare one and several CUDA devices, including actual shard placement."""
+import argparse
 import os
 
 os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
@@ -50,17 +51,17 @@ def compare(single, split, queries, k):
     return result
 
 
-def check(metric, d):
+def check(metric, d, count):
     rng = np.random.default_rng(1729)
     tile = rng.integers(0, 8, (262144, d), dtype=np.uint8).astype(np.float32)
     queries = rng.integers(0, 8, (16, d), dtype=np.uint8).astype(np.float32)
     queries[0] = tile[0]
     single = Index(d, metric, gpus=0)
-    split = Index(d, metric, gpus=[0, 1])
+    split = Index(d, metric, gpus=list(range(count)))
     for index in (single, split):
-        index.add(tile)
-        index.add(tile)
-    # Every vector has a duplicate on the other GPU. K=9 splits a tie.
+        for _ in range(count):
+            index.add(tile)
+    # Every shard has the same vectors. K=9 splits a tie.
     for k in (2, 9, 10, 100):
         first = compare(single, split, queries, k)
         if k == 9:
@@ -80,21 +81,24 @@ def check(metric, d):
     compare(single, split, queries, 9)
 
 
-def small(metric):
+def small(metric, count):
     # Exercise the small IP path, fractional L2, reversed devices and padding.
-    x = np.eye(7, dtype=np.float32) * 0.5
-    single = Index(7, metric, gpus=1)
-    split = Index(7, metric, gpus=[1, 0])
+    x = np.eye(2 * count + 3, dtype=np.float32) * 0.5
+    single = Index(len(x), metric, gpus=count - 1)
+    split = Index(len(x), metric, gpus=list(reversed(range(count))))
     for index in (single, split):
         index.add(x)
     compare(single, split, x, 5)
     with torch.cuda.device(1):
-        compare(single, split, x, 9)
+        compare(single, split, x, len(x) + 2)
 
 
 if __name__ == "__main__":
-    if torch.cuda.device_count() < 2:
-        raise RuntimeError("Reserve two CUDA devices for this test")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--gpus", type=int, choices=[2, 4, 8], default=2)
+    count = parser.parse_args().gpus
+    if torch.cuda.device_count() < count:
+        raise RuntimeError(f"Reserve {count} CUDA devices for this test")
     for metric, d in (("ip", 96), ("l2", 128)):
-        small(metric)
-        check(metric, d)
+        small(metric, count)
+        check(metric, d, count)
