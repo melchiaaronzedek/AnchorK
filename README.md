@@ -2,9 +2,15 @@
 
 [![DOI](docs/doi.svg)](https://doi.org/10.5281/zenodo.25833397)
 
-AnchorK searches a collection of vectors for the K best matches to each query. It supports inner product and squared Euclidean distance. On NVIDIA GPUs, a tensor-core scan uses fp16 inputs and fp32 accumulation. An error bound rules out vectors that cannot reach the top K.
+AnchorK ran **up to 20.8× faster than GPU FAISS 1.8.0** while returning **byte-identical scores and IDs**, including the order of ties. On Deep 50M, one NVIDIA H200 answered 512 held-out queries in 14.7 ms at K = 10.
 
-When two vectors tie for the last place, the output order decides which one stays.
+Across eight collections, the speedup over FAISS ranged from **3.03× to 20.8×** (median **11.2×**) in FAISS-compatible order. With canonical ordering, which gives the smaller ID priority on ties, the speedup ranged from **13.8× to 32.4×** (median **27.1×**).
+
+These figures come from Table IV of the PDP 2027 paper. See the [recorded measurements](reference/audit.csv) and the [original software archive](https://doi.org/10.5281/zenodo.25809257).
+
+## How AnchorK searches
+
+AnchorK supports inner product and squared Euclidean distance. A tensor-core scan uses fp16 inputs and fp32 accumulation. An error bound rules out vectors that cannot reach the top K.
 
 * **Canonical order** rounds each exact score once to float32. The smaller vector ID wins a tie.
 * **FAISS-compatible order** reproduces the scores and IDs of a pinned GPU FAISS 1.8.0 build, including its choice at a tie. Across GPUs, the paper’s guarantee requires the same GPU type and arithmetic environment, tile-aligned partitions and K ≥ 2. It covers inner product and integer squared L2.
