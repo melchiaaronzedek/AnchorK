@@ -1,9 +1,10 @@
 cff-version: 1.2.0
-message: "Please cite the AnchorK PDP 2027 paper when using this research artifact."
-title: "AnchorK — PDP 2027 research artifact"
+message: "Cite this version when you use the AnchorK Python API or its scaling benchmarks."
+title: "AnchorK: Exact nearest-neighbour search on GPUs"
 type: software
-version: "1.0.0"
-doi: "10.5281/zenodo.25809257"
+version: "1.2.1"
+date-released: 2026-12-31
+doi: "10.5281/zenodo.25833397"
 repository-code: "https://github.com/melchiaaronzedek/AnchorK"
 license: MIT
 authors:

@@ -1,10 +1,10 @@
 # AnchorK
 
-[![DOI](docs/doi.svg)](https://doi.org/10.5281/zenodo.25809257)
+[![DOI](docs/doi.svg)](https://doi.org/10.5281/zenodo.25833397)
 
-AnchorK finds the K nearest vectors to each query on NVIDIA GPUs. It supports inner product and squared Euclidean distance. A tensor-core scan uses fp16 inputs and fp32 accumulation. An error bound lets AnchorK discard vectors that cannot reach the top K.
+AnchorK searches a collection of vectors for the K best matches to each query. It supports inner product and squared Euclidean distance. On NVIDIA GPUs, a tensor-core scan uses fp16 inputs and fp32 accumulation. An error bound rules out vectors that cannot reach the top K.
 
-Two searches can agree on every score and still return different neighbours. If two vectors tie for the last place, which one stays?
+When two vectors tie for the last place, the output order decides which one stays.
 
 * **Canonical order** rounds each exact score once to float32. The smaller vector ID wins a tie.
 * **FAISS-compatible order** reproduces the scores and IDs of a pinned GPU FAISS 1.8.0 build, including its choice at a tie. Across GPUs, the paper’s guarantee requires the same GPU type and arithmetic environment, tile-aligned partitions and K ≥ 2. It covers inner product and integer squared L2.
@@ -146,4 +146,6 @@ python3 run/figure.py
 
 Start with the [scan](anchork/twinflat/_fused.py), [error bounds and cuts](anchork/twinflat/core.py), [canonical scoring](anchork/twinflat/canonical.py) or [CUDA selectors](anchork/tieemu). Run `python3 -B review/cpu.py` in the search environment to test rounding, cuts and ordering.
 
-The Python API was added after v1.0.0. For the paper’s original engine and measurements cite the [PDP 2027 software archive](https://doi.org/10.5281/zenodo.25809257). See [CITATION.cff](CITATION.cff), the [MIT license](LICENSE) and [third-party notices](NOTICE).
+For the Python API and the multi-GPU benchmarks, cite [AnchorK 1.2.1](https://doi.org/10.5281/zenodo.25833397). For the engine and measurements used in the PDP 2027 paper, cite the [original paper archive](https://doi.org/10.5281/zenodo.25809257).
+
+See [CITATION.cff](CITATION.cff), the [MIT license](LICENSE) and [third-party notices](NOTICE).

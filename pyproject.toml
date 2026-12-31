@@ -15,7 +15,7 @@ classifiers = ["Private :: Do Not Upload"]
 
 [project.urls]
 Repository = "https://github.com/melchiaaronzedek/AnchorK"
-Archive = "https://doi.org/10.5281/zenodo.25809257"
+Archive = "https://doi.org/10.5281/zenodo.25833397"
 
 [tool.setuptools]
 packages = ["anchork"]

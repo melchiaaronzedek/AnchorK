@@ -18,7 +18,7 @@ The batched rebuilding ratio comes from 118.715627 and 708.479729 ms. Dividing b
 
 ## Release provenance
 
-The Zenodo DOI identifies the archived PDP package. The published measurements and replay inputs are identical here. The author-only extractor checks the pre-DOI cr_v14 PDF and source hashes. The DOI insertion changed those files after extraction. The public replay needs neither the manuscript nor the original workspace.
+AnchorK 1.2.1 includes the same paper measurements and replay inputs as the [original PDP archive](https://doi.org/10.5281/zenodo.25809257). The [scaling tests](docs/scaling.md) measure the newer Python API. The author-only extractor checks the pre-DOI cr_v14 PDF and source hashes. The DOI insertion changed those files after extraction. The public replay needs neither the manuscript nor the original workspace.
 
 ## Local provenance
 
@@ -26,6 +26,6 @@ From a disposable local checkout, run python3 review/extract.py /path/to/paper a
 
 ## Engine versions
 
-The measured engine fingerprint is `086f766fb0d148d7`. The Zenodo source has fingerprint `3d47f7e13cefcd83` after path changes. GitHub v1.0.0 has fingerprint `b1bb50a5adea1ad8` after comment and checksum updates. The 1.1.1 engine fingerprint is `9a90bac8811e53d5`. CUDA graphs now capture on streams assigned to the shard’s GPU. The scoring and selection algorithms are unchanged. Local builds record library hashes in `build/local/native.sha256` to detect subsequent changes to those files.
+The measured engine fingerprint is `086f766fb0d148d7`. The original Zenodo source has fingerprint `3d47f7e13cefcd83` after path changes. GitHub v1.0.0 has fingerprint `b1bb50a5adea1ad8` after comment and checksum updates. Versions 1.1.1 through 1.2.1 share the engine fingerprint `9a90bac8811e53d5`. CUDA graphs now capture on streams assigned to the shard’s GPU. The scoring and selection algorithms are unchanged. Local builds record library hashes in `build/local/native.sha256` to detect subsequent changes to those files.
 
 The drivers in `run/historical` and the fused probe CLI require the original loaders and experiment data. They use `ANCHORK_WORKSPACE` for the workspace root, `ANCHORK_RESULTS` for output and `NVDISASM` for the disassembler. The public examples and table checks run without these settings.
