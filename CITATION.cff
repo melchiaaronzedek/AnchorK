@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "Please cite the AnchorK PDP 2027 paper when using this research artifact."
+title: "AnchorK — PDP 2027 research artifact"
+type: software
+version: "1.0.0"
+doi: "10.5281/zenodo.25809257"
+repository-code: "https://github.com/melchiaaronzedek/AnchorK"
+license: MIT
+authors:
+  - family-names: Kukkala
+    given-names: Melchi Aaron Zedek
+  - family-names: Das
+    given-names: Aritra
+  - family-names: Das
+    given-names: Suvadeep
+  - family-names: Kumar
+    given-names: Ajay

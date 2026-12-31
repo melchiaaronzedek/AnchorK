@@ -3,7 +3,7 @@ item is kept at position k -- without FAISS's fp32 brute force.
 
 Per 262,144-column tile (FAISS's tiling), as FAISS's runDistance(computeL2 = true) does it:
   keys      g = fl(||x||^2 + fl(-2 s)) (s = the sequential FMA chain = FAISS's full-tile SGEMM bits, ||x||^2 = FAISS's
-            norm bits, l2arith.py); here an fp16 tensor-core value g^ with a certified per-row bound
+            norm bits, twinflat.l2arith); here an fp16 tensor-core value g^ with a certified per-row bound
             |g^ - g| <= E stands in for g, and libtieemu_l2.so runs FAISS's own BlockSelect (Dir = false) on it,
             replacing g^ by g wherever FAISS's code compares it within E of another key (tieemu_l2.cu);
   k == 1    l2SelectMin1 returns the lexicographic minimum (g, column) of the tile: computed from the columns with
@@ -36,19 +36,20 @@ def _load_file(name, path):
 
 
 def _load_pkg_submodule(sub):
-    """anchork/<sub>.py imported as a package submodule, so that its relative imports resolve (_triton.py ends with
-    "from ._tlock import ..."). Loaded by an AnchorK package, which sets ANCHORK_PKG to its own module name on this
-    module before executing it: that package's own submodule (same kernel objects, same launch lock). Standalone
-    (tests, tools): a private package object over the parent directory, whose __init__ is not executed."""
+    """twinflat/<sub>.py imported as a submodule of a package, so that its relative imports resolve (tpds_bugfix v7;
+    a standalone load of _triton.py fails since v4: it ends with "from ._tlock import ..."). Loaded by a TwinFlat
+    package (which sets TWINFLAT_PKG to its own module name on this module before executing it): that package's own
+    submodule (same kernel objects, same launch lock). Standalone (tests, tools): a private package object over
+    ../twinflat whose __init__ is not executed."""
     import hashlib
     import importlib
     import sys
     import types
-    pkg = globals().get("ANCHORK_PKG")
+    pkg = globals().get("TWINFLAT_PKG")
     if pkg and pkg in sys.modules:
         return importlib.import_module(f"{pkg}.{sub}")
-    path = os.path.normpath(os.path.join(HERE, ".."))
-    name = "_tieemu_anchork_pkg_" + hashlib.sha256(path.encode()).hexdigest()[:12]
+    path = os.path.normpath(os.path.join(HERE, "..", "twinflat"))
+    name = "_tieemu_twinflat_pkg_" + hashlib.sha256(path.encode()).hexdigest()[:12]
     if name not in sys.modules:
         p = types.ModuleType(name)
         p.__path__ = [path]
@@ -57,10 +58,10 @@ def _load_pkg_submodule(sub):
     return importlib.import_module(f"{name}.{sub}")
 
 
-_bounds = _load_file("tieemu_l2_bounds", os.path.join(HERE, "..", "bounds.py"))
-_arith = _load_file("tieemu_l2_arith", os.path.join(HERE, "..", "l2arith.py"))
-UP64 = 1.0 + 2.0 ** -30          # fp64 norms rounded up (same constant as anchork.core.UP64)
-_tk = _load_pkg_submodule("_triton")    # this package's _triton
+_bounds = _load_file("tieemu_l2_bounds", os.path.join(HERE, "..", "twinflat", "bounds.py"))
+_arith = _load_file("tieemu_l2_arith", os.path.join(HERE, "..", "twinflat", "l2arith.py"))
+UP64 = 1.0 + 2.0 ** -30          # fp64 norms rounded up (same constant as twinflat.core.UP64)
+_tk = _load_pkg_submodule("_triton")    # tpds_bugfix v7 (was a standalone load: failed since v4)
 
 _LIB = None
 NCNT = 8
@@ -172,8 +173,25 @@ def _pad_dim(d):
 
 def l2_bound(dq, qn_true, dxmax, xmax, d):
     """per-row bound E on |g^ - g|, g^ = fl(xn + (-2) v), v = fp16 tensor-core dot (fp32 accumulation, fp32 output),
-    g = fl(xn + (-2) s), s = FAISS's fp32 dot (see anchork/bounds.py l2_terms)"""
+    g = fl(xn + (-2) s), s = FAISS's fp32 dot (see twinflat/bounds.py l2_terms)"""
     return _bounds.l2_terms(dq, qn_true, dxmax, xmax, d)[0]
+
+
+def _fp16_normal(h):
+    """anchork_v2_proof (GAPS G3): twinflat.core.fp16_normal (subnormal fp16 elements -> 0 or +-2^-14). Defined after
+    the Triton kernels of this file: their starting lines, which enter Triton's cache key, are unchanged."""
+    import sys
+    pkg = globals().get("TWINFLAT_PKG")
+    if pkg and pkg in sys.modules:
+        import importlib
+        return importlib.import_module(f"{pkg}.core").fp16_normal(h)
+    global _CORE_STANDALONE
+    if globals().get("_CORE_STANDALONE") is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("tieemu_twinflat_core", os.path.join(HERE, "..", "twinflat", "core.py"))
+        _CORE_STANDALONE = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_CORE_STANDALONE)
+    return _CORE_STANDALONE.fp16_normal(h)
 
 
 class TieEmuL2:
@@ -189,9 +207,9 @@ class TieEmuL2:
         if X16 is None:
             X16 = torch.zeros((self.N, self.DP), dtype=torch.float16, device=self.dev)
             for a in range(0, self.N, step):
-                X16[a:a + step, :self.d] = self.X32[a:a + step].half()
+                X16[a:a + step, :self.d] = _fp16_normal(self.X32[a:a + step].half())   # G3
         self.X16 = X16
-        if dxmax is None or xmax is None:                # fp64 norms, rounded up
+        if dxmax is None or xmax is None:                # fp64 norms, rounded up (validator F4)
             dm, xm = 0.0, 0.0
             for a in range(0, self.N, step):
                 xs = self.X32[a:a + step].double()
@@ -199,7 +217,7 @@ class TieEmuL2:
                 xm = max(xm, float(xs.norm(dim=1).max()) * UP64)
             dxmax, xmax = dm, xm
         self.dxmax, self.xmax = float(dxmax), float(xmax)
-        if exact16 is None:                              # exact elementwise test, not dxmax == 0
+        if exact16 is None:                              # exact elementwise test, not dxmax == 0 (F4)
             exact16 = all(bool(torch.equal(self.X16[a:a + step, :self.d].float(), self.X32[a:a + step]))
                           for a in range(0, self.N, step))
         self.exact16 = bool(exact16)
@@ -242,8 +260,8 @@ class TieEmuL2:
 
     def bound(self, q32):
         q16 = torch.zeros((len(q32), self.DP), dtype=torch.float16, device=self.dev)
-        q16[:, :self.d] = q32.half()
-        dq = (q16[:, :self.d].double() - q32.double()).norm(dim=1) * UP64           # fp64, rounded up
+        q16[:, :self.d] = _fp16_normal(q32.half())      # G3: operands normal or zero; dq is measured after it
+        dq = (q16[:, :self.d].double() - q32.double()).norm(dim=1) * UP64           # fp64, rounded up (F4)
         qn = q32.double().norm(dim=1) * UP64
         E = l2_bound(dq, qn, self.dxmax, self.xmax, self.d)
         E32 = E.float()
@@ -251,7 +269,7 @@ class TieEmuL2:
         return q16, E32.contiguous()
 
     def _exact_keys(self, qb, rr, cc, c0, c1, ragged_ip):
-        """exact keys of pairs (rr local rows, cc global columns inside the tile's column range)"""
+        """exact keys of pairs (rr local rows, cc global columns inside [c0, c1))"""
         if ragged_ip is not None:
             s = ragged_ip[rr, cc - c0]
         else:

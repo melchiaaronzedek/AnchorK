@@ -32,19 +32,20 @@ def _load_file(name, path):
 
 
 def _load_pkg_submodule(sub):
-    """anchork/<sub>.py imported as a package submodule, so that its relative imports resolve (_triton.py ends with
-    "from ._tlock import ..."). Loaded by an AnchorK package, which sets ANCHORK_PKG to its own module name on this
-    module before executing it: that package's own submodule (same kernel objects, same launch lock). Standalone
-    (tests, tools): a private package object over the parent directory, whose __init__ is not executed."""
+    """twinflat/<sub>.py imported as a submodule of a package, so that its relative imports resolve (tpds_bugfix v7;
+    a standalone load of _triton.py fails since v4: it ends with "from ._tlock import ..."). Loaded by a TwinFlat
+    package (which sets TWINFLAT_PKG to its own module name on this module before executing it): that package's own
+    submodule (same kernel objects, same launch lock). Standalone (tests, tools): a private package object over
+    ../twinflat whose __init__ is not executed."""
     import hashlib
     import importlib
     import sys
     import types
-    pkg = globals().get("ANCHORK_PKG")
+    pkg = globals().get("TWINFLAT_PKG")
     if pkg and pkg in sys.modules:
         return importlib.import_module(f"{pkg}.{sub}")
-    path = os.path.normpath(os.path.join(HERE, ".."))
-    name = "_tieemu_anchork_pkg_" + hashlib.sha256(path.encode()).hexdigest()[:12]
+    path = os.path.normpath(os.path.join(HERE, "..", "twinflat"))
+    name = "_tieemu_twinflat_pkg_" + hashlib.sha256(path.encode()).hexdigest()[:12]
     if name not in sys.modules:
         p = types.ModuleType(name)
         p.__path__ = [path]
@@ -53,8 +54,8 @@ def _load_pkg_submodule(sub):
     return importlib.import_module(f"{name}.{sub}")
 
 
-_bounds = _load_file("tieemu_bounds", os.path.join(HERE, "..", "bounds.py"))
-UP64 = 1.0 + 2.0 ** -30          # fp64 norms rounded up (same constant as anchork.core.UP64)
+_bounds = _load_file("tieemu_bounds", os.path.join(HERE, "..", "twinflat", "bounds.py"))
+UP64 = 1.0 + 2.0 ** -30          # fp64 norms rounded up (same constant as twinflat.core.UP64)
 
 _LIB = None
 KEY_BYTES = 8
@@ -194,6 +195,23 @@ def _pad_dim(d):
     return -(-d // 32) * 32
 
 
+def _fp16_normal(h):
+    """anchork_v2_proof (GAPS G3): twinflat.core.fp16_normal (subnormal fp16 elements -> 0 or +-2^-14). Defined after
+    the Triton kernels of this file: their starting lines, which enter Triton's cache key, are unchanged."""
+    import sys
+    pkg = globals().get("TWINFLAT_PKG")
+    if pkg and pkg in sys.modules:
+        import importlib
+        return importlib.import_module(f"{pkg}.core").fp16_normal(h)
+    global _CORE_STANDALONE
+    if globals().get("_CORE_STANDALONE") is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("tieemu_twinflat_core", os.path.join(HERE, "..", "twinflat", "core.py"))
+        _CORE_STANDALONE = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_CORE_STANDALONE)
+    return _CORE_STANDALONE.fp16_normal(h)
+
+
 class TieEmu:
     def __init__(self, X32, X16=None, dxmax=None, xmax=None, dev=None, hash_slots=1 << 16, tol_mult=1.0 + 1e-3,
                  exact16=None):
@@ -208,9 +226,9 @@ class TieEmu:
         if X16 is None:
             X16 = torch.zeros((self.N, self.DP), dtype=torch.float16, device=self.dev)
             for a in range(0, self.N, step):
-                X16[a:a + step, :self.d] = self.X32[a:a + step].half()
+                X16[a:a + step, :self.d] = _fp16_normal(self.X32[a:a + step].half())   # G3
         self.X16 = X16
-        if dxmax is None or xmax is None:                # fp64 norms, rounded up
+        if dxmax is None or xmax is None:                # fp64 norms, rounded up (validator F4)
             dm, xm = 0.0, 0.0
             for a in range(0, self.N, step):
                 xs = self.X32[a:a + step].double()
@@ -218,7 +236,7 @@ class TieEmu:
                 xm = max(xm, float(xs.norm(dim=1).max()) * UP64)
             dxmax, xmax = dm, xm
         self.dxmax, self.xmax = float(dxmax), float(xmax)
-        if exact16 is None:                              # exact elementwise test, not dxmax == 0
+        if exact16 is None:                              # exact elementwise test, not dxmax == 0 (F4)
             exact16 = all(bool(torch.equal(self.X16[a:a + step, :self.d].float(), self.X32[a:a + step]))
                           for a in range(0, self.N, step))
         self.exact16 = bool(exact16)
@@ -227,8 +245,8 @@ class TieEmu:
         lib()
 
     def ragged_faiss(self, q32, c0, c1):
-        """the scores of the given half-open column range (a narrow last tile, <= 2048 columns) as FAISS's own GEMM
-        computes them: FAISS's bfKnn on those columns with k = their count, query rows padded to whole 512-row tiles"""
+        """the scores of columns [c0, c1) (a narrow last tile, <= 2048 columns) as FAISS's own GEMM computes them:
+        FAISS's bfKnn on those columns with k = c1 - c0, query rows padded to whole 512-row tiles"""
         import faiss
         if getattr(self, "_fres", None) is None:
             self._fres = faiss.StandardGpuResources()
@@ -258,8 +276,8 @@ class TieEmu:
 
     def bound(self, q32):
         q16 = torch.zeros((len(q32), self.DP), dtype=torch.float16, device=self.dev)
-        q16[:, :self.d] = q32.half()
-        dq = (q16[:, :self.d].double() - q32.double()).norm(dim=1) * UP64          # fp64, rounded up
+        q16[:, :self.d] = _fp16_normal(q32.half())      # G3: operands normal or zero; dq is measured after it
+        dq = (q16[:, :self.d].double() - q32.double()).norm(dim=1) * UP64          # fp64, rounded up (F4)
         qn = q32.double().norm(dim=1) * UP64
         E = _bounds.combine(dq, qn, self.dxmax, self.xmax, self.d, "fp16", "fp32")
         E32 = E.float()
@@ -287,9 +305,9 @@ class TieEmu:
         S = torch.empty((min(RB, B), TC), dtype=torch.float32, device=dev)
         CMX = torch.empty((min(RB, B), -(-TC // 32)), dtype=torch.float32, device=dev) if emu else None
         H = torch.empty((min(RB, B), self.hash_slots), dtype=torch.int64, device=dev) if (emu and lazy) else None
-        use_half = emu and (half is True or (half == "auto" and self.exact16 and self.d % 8 == 0))
-        assert not use_half or (self.exact16 and self.d % 8 == 0)
-        Xh = self.X16 if use_half else None
+        Xe16 = self.X16 if self.exact16 else getattr(self, "X16e", None)   # anchork_v2: exact fp16 rows (Xex16) or None
+        use_half = bool(emu and (half is True or half == "auto") and Xe16 is not None and self.d % 8 == 0)
+        Xh = Xe16 if use_half else None
         st.update(lazy=bool(lazy), half_gather=bool(use_half))
         if nT > 1:
             OK = torch.empty((min(RB, B), nT * k), dtype=torch.float32, device=dev)
@@ -307,7 +325,7 @@ class TieEmu:
         st["ragged"] = ragged if (nT > 1 and self.N % TC) else None
         st["prefetch"] = prefetch
         if prefetch:
-            _tk = _load_pkg_submodule("_triton")    # this package's _triton
+            _tk = _load_pkg_submodule("_triton")    # tpds_bugfix v7 (was a standalone load: failed since v4)
             cap = max(4096, 32 * min(2048, 1 << (k - 1).bit_length()))
             REQ = torch.empty((min(RB, B), cap), dtype=torch.int32, device=dev)
             RQN = torch.zeros(min(RB, B), dtype=torch.int32, device=dev)

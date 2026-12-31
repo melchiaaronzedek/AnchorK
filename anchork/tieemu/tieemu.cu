@@ -1,6 +1,6 @@
 // TieEmu: FAISS 1.8.0's own GPU k-selection (BlockSelect with Comparator<float>, the blockSelect / blockSelectPair
 // kernel bodies, incrementIndex), compiled from the FAISS headers in faiss_v1.8.0/ (MIT licence, see
-// faiss_v1.8.0/LICENSE; VERBATIM.sha256: the selection headers are byte-identical to the FAISS 1.8.0 release), run on
+// faiss_v1.8.0/LICENSE; VERBATIM.sha256: the selection headers are byte-identical to the v1.8.0 release), run on
 // scores that are exact where they are compared and certified-approximate elsewhere.
 //
 // The tile pass reads, for column c, either the exact fp32 score s_c (FAISS's full-tile SGEMM bits = the sequential

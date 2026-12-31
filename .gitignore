@@ -1,9 +1,10 @@
 __pycache__/
-*.pyc
 *.so
 *.o
-build/
-results/
-figures/out/
+*.log
 *.npz
 *.npy
+build/
+build_l2/
+BUILD*.md5
+.local/
