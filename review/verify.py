@@ -39,7 +39,7 @@ def main():
         if f.parent.name in ('twinflat','tieemu') and f.suffix in ('.py','.cu'):
             h.update(f.name.encode())
             h.update(f.read_bytes())
-    if h.hexdigest()[:16]!='b1bb50a5adea1ad8':
+    if h.hexdigest()[:16]!='9a90bac8811e53d5':
         raise ValueError('Unexpected engine')
     pins=runpy.run_path(str(engine/'twinflat/_pins.py'))
     result=pins['check']([p for p in pins['PINS'] if not p.endswith('.so')])

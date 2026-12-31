@@ -47,6 +47,7 @@ def _load():
 def search(index, queries, k):
     with _lock:
         engine = _load()
+        import torch
         previous = engine.TIE_ORDER
         try:
             engine.TIE_ORDER = "canonical" if index.order == "canonical" else "faiss"
@@ -57,12 +58,16 @@ def search(index, queries, k):
                 shards = []
                 for i, device in enumerate(index.gpus[:count]):
                     start, end = i*n//count, (i+1)*n//count
-                    shard = constructor(index.d, [device], [index._parts[0][start:end]])
+                    with torch.cuda.device(device):
+                        shard = constructor(index.d, [device], [index._parts[0][start:end]])
                     shards.append((start, end-start, shard))
                 index._shards = shards
             results = []
-            for offset, length, shard in index._shards:
-                scores, ids = shard.search(queries, min(k, length))
+            for device, (offset, length, shard) in zip(index.gpus, index._shards):
+                # Canonical L2 and small IP indexes allocate on the current device
+                # during the first search. Re-enter it for later queries as well.
+                with torch.cuda.device(device):
+                    scores, ids = shard.search(queries, min(k, length))
                 results.append((scores, ids + offset))
             if len(results) == 1:
                 return results[0]

@@ -26,6 +26,6 @@ From a disposable local checkout, run python3 review/extract.py /path/to/paper a
 
 ## Engine versions
 
-The measured engine fingerprint is `086f766fb0d148d7`. The Zenodo source has fingerprint `3d47f7e13cefcd83` after path changes. GitHub v1.0.0 has fingerprint `b1bb50a5adea1ad8` after comment and checksum updates. The scoring and selection algorithms are unchanged. Local builds record library hashes in `build/local/native.sha256` to detect subsequent changes to those files.
+The measured engine fingerprint is `086f766fb0d148d7`. The Zenodo source has fingerprint `3d47f7e13cefcd83` after path changes. GitHub v1.0.0 has fingerprint `b1bb50a5adea1ad8` after comment and checksum updates. The 1.1.1 engine fingerprint is `9a90bac8811e53d5`. CUDA graphs now capture on streams assigned to the shard’s GPU. The scoring and selection algorithms are unchanged. Local builds record library hashes in `build/local/native.sha256` to detect subsequent changes to those files.
 
 The drivers in `run/historical` and the fused probe CLI require the original loaders and experiment data. They use `ANCHORK_WORKSPACE` for the workspace root, `ANCHORK_RESULTS` for output and `NVDISASM` for the disassembler. The public examples and table checks run without these settings.

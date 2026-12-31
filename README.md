@@ -71,6 +71,16 @@ scores, ids = index.search(q, 10)
 
 Use `gpus=[0, 1]` to split a canonical index over two devices. The adapter searches the shards sequentially and merges by score and global ID. For GPU FAISS order use `order="compat", gpus=0`. The public compatibility interface supports one GPU and K from 2 through min(1000, ntotal). Compatible L2 requires integer inputs in [0, 255].
 
+### Check two GPUs
+
+Use a fresh build from this checkout. Older builds can capture graphs on the wrong device. With two GPUs allocated and the environment above, run
+
+```sh
+python3 tests/gpu_multi.py
+```
+
+The test checks which GPU holds each shard and compares scores and IDs byte for byte with a single GPU. It covers inner product and squared L2, ties across shards, reversed device order, and an uneven split after adding a vector. Device numbers refer to the GPUs visible to the process.
+
 ## Compare with FAISS
 
 The build writes a separate copy of the engine and four native libraries to `build/local`. The selector test compares scores and IDs byte for byte with FAISS at K = 2, 10 and 100.
