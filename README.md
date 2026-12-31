@@ -47,12 +47,16 @@ The Python package connects to the native engine built from this checkout. Keep 
 ```sh
 bash run/build_local.sh
 export ANCHORK_ENGINE="$PWD/build/local/anchork"
+export CUBLAS_WORKSPACE_CONFIG=:4096:8
 python3 review/gpu_smoke.py
 python3 review/selector_test.py
 python3 tests/gpu_index.py
+python3 tests/gpu_tiles.py
 ```
 
-Set `ANCHORK_ENGINE` in each new shell before starting Python. Use a trusted build since the adapter imports code from this directory.
+The first search compiles kernels and calibrates the GPU. This can take several minutes. The [API test](tests/gpu_index.py) checks both orders with the default dispatcher. The [two-tile test](tests/gpu_tiles.py) disables automatic full-search dispatch and inserts the same 262,144 vectors twice. At K = 9 a tie crosses the cutoff, so the test checks which copy survives. It compares canonical results with an independent integer calculation and compatible results with GPU FAISS 1.8.0. Both scores and IDs must match byte for byte.
+
+Set both variables in each new shell before starting Python. The cuBLAS workspace setting must be in effect before FAISS or PyTorch initializes CUDA. Use a trusted build since the adapter imports code from this directory.
 
 ```python
 import anchork

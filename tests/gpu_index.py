@@ -1,4 +1,9 @@
 """Run explicitly on one reserved GPU in the native build environment."""
+import os
+
+# Configure cuBLAS before FAISS or PyTorch can create a handle.
+os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
+
 import numpy as np
 import faiss
 from anchork import Index
