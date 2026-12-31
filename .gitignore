@@ -8,3 +8,7 @@ build/
 build_l2/
 BUILD*.md5
 .local/
+
+*.egg-info/
+dist/
+.venv/

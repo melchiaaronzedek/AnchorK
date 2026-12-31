@@ -9,37 +9,65 @@ Two searches can agree on every score and still return different neighbours. If 
 * **Canonical order** rounds each exact score once to float32. The smaller vector ID wins a tie.
 * **FAISS-compatible order** reproduces the scores and IDs of a pinned GPU FAISS 1.8.0 build, including its choice at a tie. Across GPUs, the paper’s guarantee requires the same GPU type and arithmetic environment, tile-aligned partitions and K ≥ 2. It covers inner product and integer squared L2.
 
-## Try a tie on the CPU
+## Install
+
+Use Python 3.10 or newer. The package installs NumPy and includes an exact CPU reference for small examples.
 
 ```sh
 git clone https://github.com/melchiaaronzedek/AnchorK.git
 cd AnchorK
+python3 -m pip install .
 ```
 
-The example uses NumPy, PyTorch, Triton and FAISS. We tested it with Python 3.12, NumPy 1.26.4, PyTorch 2.6.0, Triton 3.2.0 and GPU FAISS 1.8.0. It runs with CUDA disabled. To check the paper’s numbers using only Python, skip to [Reproduce the tables](#reproduce-the-tables).
+## Use
 
-```sh
-python3 examples/ties.py
+```python
+import anchork
+
+index = anchork.Index(2, metric="ip")
+index.add([[1, 0], [0, 1]])
+index.add([[1, 1]])
+scores, ids = index.search([[1, 1]], k=2)
+print(ids.tolist())     # [[2, 0]]
+print(scores.tolist())  # [[2.0, 1.0]]
 ```
 
-The query is (1, 1). Vector 2 matches it exactly. Vectors 0 and 1 are (1, 0) and (0, 1). They tie for second place under both metrics, so canonical order keeps ID 0. Each line gives the metric, IDs and scores.
+The query matches vector 2. Vectors 0 and 1 tie for second place, so canonical order keeps ID 0. Run `python3 examples/ties.py` to see the same example with both metrics.
 
-```text
-ip [2, 0] [2.0, 1.0]
-l2 [2, 0] [0.0, 1.0]
-```
+* `Index(d, metric="ip", order="canonical", gpus=None)` accepts inner product (`"ip"`) or squared Euclidean distance (`"l2"`).
+* `add(x)` copies an array of shape `(n, d)`. IDs start at zero and continue across calls. `index.ntotal` counts the stored vectors. `reset()` clears them.
+* `search(q, k)` takes a matrix of queries and returns float32 scores and int64 IDs of shape `(len(q), k)`. Inputs must be finite after conversion to float32. Canonical search pads missing IDs with −1 and scores with −∞ for IP or +∞ for L2.
 
-[The example](examples/ties.py) scores all three vectors with AnchorK’s exact arithmetic routines. The GPU search below uses the tensor-core filter.
+The CPU reference uses integer arithmetic and visits every vector. For large collections use the GPU engine. Run `python3 -m unittest discover -s tests` for the CPU tests.
 
 ## Search on a GPU
 
-Use a clean Linux checkout with the Python packages above, GPU FAISS, GCC and the CUDA 12.4 toolkit. The build targets SM90 by default. We tested the build with GCC 11.4 and CUDA 12.4.131 for H200. Set `CUDA_HOME` to the toolkit directory.
+The Python package connects to the native engine built from this checkout. Keep that build available after installation. Use Linux, CUDA 12.4, GCC and GPU FAISS 1.8.0. The research environment used Python 3.12, NumPy 1.26.4, PyTorch 2.6.0+cu124 and Triton 3.2.0. The build targets SM90 by default. Set `CUDA_HOME` to the CUDA toolkit directory.
 
 ```sh
 bash run/build_local.sh
+export ANCHORK_ENGINE="$PWD/build/local/anchork"
 python3 review/gpu_smoke.py
 python3 review/selector_test.py
+python3 tests/gpu_index.py
 ```
+
+Set `ANCHORK_ENGINE` in each new shell before starting Python. Use a trusted build since the adapter imports code from this directory.
+
+```python
+import anchork
+import numpy as np
+
+x = np.load("base.npy")
+q = np.load("queries.npy")
+index = anchork.Index(x.shape[1], metric="ip", gpus=0)
+index.add(x)
+scores, ids = index.search(q, 10)
+```
+
+Use `gpus=[0, 1]` to split a canonical index over two devices. The adapter searches the shards sequentially and merges by score and global ID. For GPU FAISS order use `order="compat", gpus=0`. The public compatibility interface supports one GPU and K from 2 through min(1000, ntotal). Compatible L2 requires integer inputs in [0, 255].
+
+## Compare with FAISS
 
 The build writes a separate copy of the engine and four native libraries to `build/local`. The selector test compares scores and IDs byte for byte with FAISS at K = 2, 10 and 100.
 
@@ -90,4 +118,4 @@ python3 run/figure.py
 
 Start with the [scan](anchork/twinflat/_fused.py), [error bounds and cuts](anchork/twinflat/core.py), [canonical scoring](anchork/twinflat/canonical.py) or [CUDA selectors](anchork/tieemu). Run `python3 -B review/cpu.py` in the search environment to test rounding, cuts and ordering.
 
-Cite the [PDP 2027 software archive](https://doi.org/10.5281/zenodo.25809257). See [CITATION.cff](CITATION.cff), the [MIT license](LICENSE) and [third-party notices](NOTICE).
+The Python API was added after v1.0.0. For the paper’s original engine and measurements cite the [PDP 2027 software archive](https://doi.org/10.5281/zenodo.25809257). See [CITATION.cff](CITATION.cff), the [MIT license](LICENSE) and [third-party notices](NOTICE).
