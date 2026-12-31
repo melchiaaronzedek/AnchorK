@@ -1,63 +1,93 @@
-# AnchorK · PDP 2027
+# AnchorK
 
 [![DOI](docs/doi.svg)](https://doi.org/10.5281/zenodo.25809257)
 
-[Archived software and measurements](https://zenodo.org/records/25809257) · [Numerical audit](reference/audit.csv) · [MIT license](LICENSE)
+AnchorK finds the K nearest vectors to each query on NVIDIA GPUs. It supports inner product and squared Euclidean distance. A tensor-core scan uses fp16 inputs and fp32 accumulation. An error bound lets AnchorK discard vectors that cannot reach the top K.
 
-Research artifact for **Fast Distributed Exact Nearest-Neighbour Search with Fused GPU Kernels and Decomposition-Invariant Selection**, main track 126, camera-ready cr_v14.
+Two searches can agree on every score and still return different neighbours. If two vectors tie for the last place, which one stays?
 
-AnchorK screens on fp16 tensor cores, retains candidates at a conservative cut and rescores in fp32. Compatible mode anchors tied results to slots in the pinned FAISS selector. Its distributed guarantee requires the paper’s tile alignment, same GPU type, arithmetic assumptions and K ≥ 2 for inner product or integer squared L2. Canonical mode ranks by the correctly rounded score then ascending identifier. The K=1 measurements do not extend the theorem.
+* **Canonical order** rounds each exact score once to float32. The smaller vector ID wins a tie.
+* **FAISS-compatible order** reproduces the scores and IDs of a pinned GPU FAISS 1.8.0 build, including its choice at a tie. Across GPUs, the paper’s guarantee requires the same GPU type and arithmetic environment, tile-aligned partitions and K ≥ 2. It covers inner product and integer squared L2.
 
-## Replay on a CPU
+## Try a tie on the CPU
 
-Run from the repository root with Python 3.10 or later.
+```sh
+git clone https://github.com/melchiaaronzedek/AnchorK.git
+cd AnchorK
+```
 
-    sha256sum -c SHA256SUMS
-    python3 review/verify.py
-    python3 review/verify.py --strict
+The example uses NumPy, PyTorch, Triton and FAISS. We tested it with Python 3.12, NumPy 1.26.4, PyTorch 2.6.0, Triton 3.2.0 and GPU FAISS 1.8.0. It runs with CUDA disabled. To check the paper’s numbers using only Python, skip to [Reproduce the tables](#reproduce-the-tables).
 
-The replay checks source identity and all 222 values at printed precision. Strict mode also checks every row against the archived CSV. Both modes fail on any numerical discrepancy. Use --csv with a fresh output path to regenerate the [audit](reference/audit.csv). See [data and methods](DATA.md) for sources, assumptions and scope.
+```sh
+python3 examples/ties.py
+```
 
-With NumPy and Matplotlib from requirements-plots.txt, run the following to write the phase and scaling figure under build/.
+The query is (1, 1). Vector 2 matches it exactly. Vectors 0 and 1 are (1, 0) and (0, 1). They tie for second place under both metrics, so canonical order keeps ID 0. Each line gives the metric, IDs and scores.
 
-    python3 run/figure.py
+```text
+ip [2, 0] [2.0, 1.0]
+l2 [2, 0] [0.0, 1.0]
+```
 
-With the paper environment (Python 3.12, PyTorch 2.6.0, Triton 3.2.0, GPU FAISS 1.8.0 and NumPy), run the following CPU tests. They hide CUDA and exercise the original scoring, rounding, cut and ordering routines.
+[The example](examples/ties.py) scores all three vectors with AnchorK’s exact arithmetic routines. The GPU search below uses the tensor-core filter.
 
-    python3 -B review/cpu.py
+## Search on a GPU
 
-## Implementation and benchmarks
+Use a clean Linux checkout with the Python packages above, GPU FAISS, GCC and the CUDA 12.4 toolkit. The build targets SM90 by default. We tested the build with GCC 11.4 and CUDA 12.4.131 for H200. Set `CUDA_HOME` to the toolkit directory.
 
-- anchork/twinflat contains the r9 search implementation. See core.py for directed cuts, _fused.py for the scan, tdtr.py for rebuilding, and canonical.py for exact escalation.
-- anchork/tieemu contains the CUDA selectors. The calibration hooks and probes are in addon and probes. The measured engine fingerprint is 086f766fb0d148d7. The Zenodo snapshot is 3d47f7e13cefcd83. This GitHub release removes two implementation comments and updates the corresponding source pins. Its fingerprint is b1bb50a5adea1ad8. Probe pins reflect the updated paths. The scoring and selector algorithms are unchanged.
-- run/historical contains path-adapted research drivers for provenance. They depend on the original workspace, including external loaders and data. Do not launch them as standalone commands.
-- run/benchmark.py is a new single-GPU smoke harness. It accepts two float32 NPY matrices, uses one cold call, seven warm-ups and seven timed calls and saves the final scores and IDs. Run each mode in a fresh process on an allocated idle GPU. Use --metric l2 for byte-valued integer L2. The output paths must be new.
+```sh
+bash run/build_local.sh
+python3 review/gpu_smoke.py
+python3 review/selector_test.py
+```
 
-    python3 run/benchmark.py base.npy queries.npy --mode faiss --output faiss.npz
-    python3 run/benchmark.py base.npy queries.npy --mode compatible --compare faiss.npz --output compatible.npz
-    python3 run/benchmark.py base.npy queries.npy --mode canonical --output canonical.npz
+The build writes a separate copy of the engine and four native libraries to `build/local`. The selector test compares scores and IDs byte for byte with FAISS at K = 2, 10 and 100.
 
-The archive supports offline replay and excludes the four platform-specific native libraries. Rebuilding native libraries for distribution still requires compatible CUDA 12.4 tools, the included FAISS headers and GCC. The three CUDA build scripts accept CUDA_HOME. A clean native build was tested on Linux with GCC 11.4 and CUDA 12.4.131 for H200.
+[Generate two identical tiles](examples/inputs.py) to put tied vectors on opposite sides of a tile boundary. The example writes about 193 MiB under `build/example`. Run each search in a separate process on one available GPU.
 
-## Paths
+```sh
+python3 examples/inputs.py
+bench=build/local/run/benchmark.py
+dir=build/example
+python3 "$bench" "$dir/base.npy" "$dir/queries.npy" --mode faiss --output "$dir/faiss.npz"
+python3 "$bench" "$dir/base.npy" "$dir/queries.npy" --mode compatible --compare "$dir/faiss.npz" --output "$dir/compatible.npz"
+python3 "$bench" "$dir/base.npy" "$dir/queries.npy" --mode canonical --output "$dir/canonical.npz"
+```
 
-The engine finds its modules relative to its own files. Probe output defaults to results under the current directory. Set ANCHORK_RESULTS for a different location. Set NVDISASM or put nvdisasm on PATH. Historical drivers and the standalone fused probe CLI require ANCHORK_WORKSPACE pointing to the original workspace root containing code, data and results. The offline review needs none of these variables. Extraction checks the original harness files in that workspace against job metadata.
+The default is inner product with K = 10. Compatible mode exits with an error if either array differs from FAISS. To inspect the first query, run
 
-See the [job-level trace](TRACE.md) for five examples of rounding at final precision.
+```python
+import numpy as np
 
-## Local GPU build
+with np.load("build/example/canonical.npz") as result:
+    print(result["I"][0])  # vector IDs
+    print(result["D"][0])  # scores
+```
 
-On Linux with CUDA_HOME pointing to CUDA 12.4, run bash run/build_local.sh in a clean extraction. The target defaults to SM90. The build uses up to nine concurrent compiler processes. It creates build/local with separate local fingerprints for the four compiled libraries and records their SHA-256 hashes. Local fingerprints check subsequent integrity only. They do not establish byte identity with the historical binaries.
+For your own data, supply float32 NumPy arrays of shape `(n, d)` and `(queries, d)`. Use `-k` to change K. For integer squared L2, use values from 0 to 255 and add `--metric l2` to every command. Choose fresh output names on subsequent runs.
 
-On an allocated H200 with the Python dependencies above, run both checks from the project root after the build.
+The benchmark reports the first call separately, skips seven warm-ups and reports the median of seven timed searches. These are single-GPU timings. The distributed measurements are in the [archive](https://doi.org/10.5281/zenodo.25809257).
 
-    python3 review/gpu_smoke.py
-    python3 review/selector_test.py
+## Reproduce the tables
 
-The second check calls the native selectors directly on two tiles with duplicate vectors. It compares scores and IDs byte for byte with GPU FAISS 1.8.0 for inner product and integer squared L2 at K = 2, 10 and 100. These single-GPU tests check correctness. The distributed results in the paper come from the archived runs.
+From the repository root, run these commands with Python 3.10 or newer. No GPU, datasets or third-party Python packages are needed.
 
-For local benchmark commands use build/local/run/benchmark.py in place of run/benchmark.py.
+```sh
+sha256sum -c SHA256SUMS
+python3 review/verify.py --strict
+```
 
-## License
+The script recomputes 220 table entries and two speedups from saved measurements. It compares each result at the precision printed in the paper and checks the [CSV](reference/audit.csv). A successful run ends with `Strict audit passed for all 222 unique entries.`
 
-Copyright (c) 2026 Kukkala Melchi Aaron Zedek. AnchorK is distributed under the [MIT License](LICENSE). See [NOTICE](NOTICE) and the [FAISS license](anchork/tieemu/faiss_v1.8.0/LICENSE) for third-party material.
+See [measurement sources](DATA.md) and [worked rounding examples](TRACE.md). To redraw Figure 4 as PDF and PNG in `build/`, run
+
+```sh
+python3 -m pip install -r requirements-plots.txt
+python3 run/figure.py
+```
+
+## Code and citation
+
+Start with the [scan](anchork/twinflat/_fused.py), [error bounds and cuts](anchork/twinflat/core.py), [canonical scoring](anchork/twinflat/canonical.py) or [CUDA selectors](anchork/tieemu). Run `python3 -B review/cpu.py` in the search environment to test rounding, cuts and ordering.
+
+Cite the [PDP 2027 software archive](https://doi.org/10.5281/zenodo.25809257). See [CITATION.cff](CITATION.cff), the [MIT license](LICENSE) and [third-party notices](NOTICE).

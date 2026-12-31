@@ -1,6 +1,6 @@
-# AnchorK cr_v14 numerical trace
+# How rounding affects five table entries
 
-Use the full precision timing records and round once at display time. All five values below agree with the cr_v14 tables.
+The text logs round timings to milliseconds. The calculations below use the recorded values before that rounding step.
 
 ## Table VI
 

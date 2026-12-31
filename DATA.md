@@ -1,6 +1,6 @@
-# Evidence and replay
+# Measurement sources
 
-The target is cr_v14/AnchorK_PDP2027_cr_v14.pdf (SHA-256 02f58d5e32f189ded670ac70b13ca3fe19d6c866b028f6bffee512a932d3c22f). The numerical targets are parsed from its companion paper.tex. Both DataComp gains come directly from the eight-GPU paragraph. No raw vectors, query data, personal records, per-host logs or journal experiments are required for replay.
+The audit compares archived measurements with the values printed in the PDP 2027 paper. Two speedups appear in the paragraph about eight GPUs. The remaining 220 values appear in tables.
 
 ## Recorded measurements
 
@@ -14,7 +14,7 @@ Each measurements.json record contains a table, workload, K-indexed repetitions,
 
 ## Coverage
 
-The batched rebuilding ratio comes from 118.715627 and 708.479729 ms. Dividing before rounding gives 5.967873. See [job-level findings](TRACE.md) for the effect of intermediate rounding. The audit covers 220 table values and two prose gains. No comparison tolerance was enlarged. Other prose, selector sanitizer results, energy, auxiliary hardware and the proof are outside this replay.
+The batched rebuilding ratio comes from 118.715627 and 708.479729 ms. Dividing before rounding gives 5.967873. See [job-level findings](TRACE.md) for the effect of intermediate rounding. The audit covers 220 table values and two prose gains. Other prose, selector sanitizer results, energy, auxiliary hardware and the proof are outside this replay.
 
 ## Release provenance
 
@@ -23,3 +23,9 @@ The Zenodo DOI identifies the archived PDP package. The published measurements a
 ## Local provenance
 
 From a disposable local checkout, run python3 review/extract.py /path/to/paper and python3 review/extract_figure.py /path/to/paper with the original code, results and pdp27 directories present. These author tools regenerate the reference JSON files. Compare checksums before accepting any change. No raw datasets are bundled.
+
+## Engine versions
+
+The measured engine fingerprint is `086f766fb0d148d7`. The Zenodo source has fingerprint `3d47f7e13cefcd83` after path changes. GitHub v1.0.0 has fingerprint `b1bb50a5adea1ad8` after comment and checksum updates. The scoring and selection algorithms are unchanged. Local builds record library hashes in `build/local/native.sha256` to detect subsequent changes to those files.
+
+The drivers in `run/historical` and the fused probe CLI require the original loaders and experiment data. They use `ANCHORK_WORKSPACE` for the workspace root, `ANCHORK_RESULTS` for output and `NVDISASM` for the disassembler. The public examples and table checks run without these settings.
