@@ -1,6 +1,6 @@
 # AnchorK · PDP 2027
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25809257.svg)](https://doi.org/10.5281/zenodo.25809257)
+[![DOI](docs/doi.svg)](https://doi.org/10.5281/zenodo.25809257)
 
 [Archived software and measurements](https://zenodo.org/records/25809257) · [Numerical audit](reference/audit.csv) · [MIT license](LICENSE)
 
